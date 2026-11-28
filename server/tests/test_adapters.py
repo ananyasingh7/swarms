@@ -218,3 +218,20 @@ def test_non_json_lines_are_kept_raw(registry):
     for name in ("claude", "codex", "opencode", "pi"):
         assert kinds(registry[name].parse_line("plain text", "a")) == ["raw"]
         assert registry[name].parse_line("   ", "a") == []
+
+
+def test_limit_errors_carry_their_reset_time():
+    from datetime import UTC, datetime, timedelta
+
+    from swarm.adapters.base import error_event, reset_from_text
+
+    now = datetime(2026, 11, 28, 8, tzinfo=UTC)
+    agy = "Individual quota reached. Please upgrade your subscription. Resets in 1h1m5s."
+    assert reset_from_text(agy, now) == now + timedelta(hours=1, minutes=1, seconds=5)
+    assert reset_from_text("RESOURCE_EXHAUSTED: Resets in 30m25s", now) == now + timedelta(
+        minutes=30, seconds=25
+    )
+    assert reset_from_text("rate limited, try again in 2 hours", now) == now + timedelta(hours=2)
+    assert reset_from_text("usage limit reached", now) is None
+    event = error_event(agy, "antigravity-gemini")
+    assert event.kind == "rate_limited" and event.quota.resets_at is not None

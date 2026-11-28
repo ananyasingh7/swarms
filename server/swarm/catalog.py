@@ -130,6 +130,9 @@ def codex_tier(slug: str, newest: tuple[int, ...]) -> str:
     if "astra" in name:
         return "frontier" if version >= newest else "strong"
     if "sol" in name:
+        # The newest Sol is ranked with Opus: the two stand in for each other (see FAILOVER_PAIRS).
+        if version >= newest:
+            return "frontier"
         return "strong" if _recent(version, newest) else "standard"
     return "standard"
 
@@ -253,6 +256,17 @@ async def refresh_grok_models(timeout: float = 30.0) -> list[str]:
 
 def catalog() -> list[CatalogEntry]:
     return [*_CLAUDE, *_codex_entries(), *_grok_entries(), *_agy_entries(), *_OTHERS]
+
+
+# Who takes over first when an agent of this tier runs out of quota: the first of these on a
+# provider that still has capacity. Opus 5.5 and GPT-6.2-Sol back each other up.
+FAILOVER_PAIRS: dict[str, tuple[Target, ...]] = {
+    "frontier": (
+        Target(harness="claude", model="claude-opus-5-5"),
+        Target(harness="codex", model="gpt-6.2-sol"),
+    ),
+    "strong": (Target(harness="claude", model="claude-sonnet-5-5"),),
+}
 
 
 def tier_rank(tier: str | None) -> int:

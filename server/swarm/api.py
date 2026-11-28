@@ -237,7 +237,7 @@ async def agent_assign(
 async def agent_cancel(task_id: str, ctx=Depends(run_context), svc=Depends(services)):
     _require_chief(ctx)
     await _same_project(svc, ctx, task_id)
-    return _clean(await svc.dispatcher.cancel_task(task_id))
+    return _clean(await svc.dispatcher.cancel_task(task_id, ctx["agent_id"]))
 
 
 @agent_router.post("/tasks/{task_id}/retry")

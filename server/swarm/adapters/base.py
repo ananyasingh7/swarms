@@ -6,7 +6,7 @@ import json
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +105,26 @@ def clip(text: Any, limit: int = 4000) -> str:
     return text if len(text) <= limit else text[:limit] + f"… [{len(text) - limit} more chars]"
 
 
+_RESET_IN = re.compile(
+    r"(?:resets?|try again|available again)\s+in\s+((?:\d+\s*(?:d|h|m|s)\w*[\s,]*)+)", re.IGNORECASE
+)
+_DURATION_PART = re.compile(r"(\d+)\s*(d|h|m|s)", re.IGNORECASE)
+_UNIT_SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def reset_from_text(message: str, now: datetime | None = None) -> datetime | None:
+    """'Resets in 1h1m5s' (Antigravity) or 'try again in 30m' -> when the limit lifts, so the
+    swarm parks the provider until then instead of retrying on a guess."""
+    match = _RESET_IN.search(message)
+    if not match:
+        return None
+    seconds = sum(
+        int(amount) * _UNIT_SECONDS[unit.lower()]
+        for amount, unit in _DURATION_PART.findall(match.group(1))
+    )
+    return (now or datetime.now(UTC)) + timedelta(seconds=seconds) if seconds else None
+
+
 def error_event(message: str, account: str) -> AgentEvent:
     """Classify an error line; rate-limit errors become `rate_limited` events."""
     if RATE_LIMIT_PATTERN.search(message):
@@ -113,7 +133,7 @@ def error_event(message: str, account: str) -> AgentEvent:
         return AgentEvent(
             "rate_limited",
             {"message": clip(message, 1000)},
-            QuotaSample(account, window, 100.0, None, "blocked", "error_text"),
+            QuotaSample(account, window, 100.0, reset_from_text(message), "blocked", "error_text"),
         )
     return AgentEvent("error", {"message": clip(message, 2000)})
 

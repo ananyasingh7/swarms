@@ -254,15 +254,30 @@ def verdict_nudge(original: dict) -> str:
     )
 
 
+def stand_in_review(model: str, since: datetime, until: datetime, decided: list[str]) -> str:
+    """What a stand-in chief decided while the real chief's model was out of quota."""
+    span = f"{since:%H:%M}-{until:%H:%M} UTC"
+    lines = "\n".join(f"- {line}" for line in decided)
+    return (
+        f"## While you were away\nYour model ran out of quota, so {model} stood in as chief "
+        f"({span}) and made these decisions:\n{lines}\n"
+        "Review them first. Keep what is sound; undo or re-route what is not (swarmctl task "
+        "cancel / assign / retry, agent swap), and say briefly what you changed."
+    )
+
+
 def chief_prompt(
     spec: ProjectSpec,
     status_digest: str,
     news: list[str],
     messages: list[dict],
     first: bool,
+    stand_in: str | None = None,
 ) -> str:
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     parts = [f"Chief tick at {now}."]
+    if stand_in:
+        parts.append(stand_in)
     if first:
         who = "assign each to the right teammate or tier" if spec.uses_team else "for the roles"
         parts.append(

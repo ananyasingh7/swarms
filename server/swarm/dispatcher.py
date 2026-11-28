@@ -13,10 +13,10 @@ from pathlib import Path
 
 import yaml
 
-from swarm import gitops, prompts
+from swarm import gitops, procs, prompts
 from swarm.alerts import Alerts
 from swarm.board import digest, target_label
-from swarm.catalog import TIERS, default_tier, tier_rank
+from swarm.catalog import FAILOVER_PAIRS, TIERS, catalog, default_tier, tier_rank
 from swarm.events import EventBus
 from swarm.policy import DEFAULT_CATALOG, candidates, choose_replacement, decide
 from swarm.quota import AccountHealth, QuotaMonitor
@@ -254,6 +254,7 @@ class Dispatcher:
         if status == "stopped":
             for run in await self.store.active_runs(project_id):
                 await self.runner.kill(run["id"], "project stopped")
+            await self._reap(project_id, [self.worktrees_dir / project_id], "project stopped")
         kind = "project_started" if status == "running" else f"project_{status}"
         await self.bus.emit(kind, {}, project_id=project_id)
         self.wake()
@@ -264,6 +265,7 @@ class Dispatcher:
             raise SwarmError(f"no project {project_id}")
         for run in await self.store.active_runs(project_id):
             await self.runner.kill(run["id"], "project deleted")
+        await self._reap(project_id, [self.worktrees_dir / project_id], "project deleted")
         spec = spec_of(project)
         if remove_worktrees:
             for task in await self.store.list_tasks(project_id):
@@ -291,6 +293,7 @@ class Dispatcher:
                 await self.runner.kill(
                     run["id"], f"stalled: no output for {idle_for.total_seconds() / 60:.0f} min"
                 )
+        await self._stop_runs_out_of_credit(active)
         await self._merge_ready(project, spec)
         if paused:
             return  # quota pause: finish merges, start nothing new (see quota_gate)
@@ -324,9 +327,33 @@ class Dispatcher:
                 agents.remove(agent)
                 capacity -= 1
 
+    async def _reap(self, project_id: str, folders: list[Path], why: str) -> None:
+        """Stop processes agents left running under these folders (detached servers,
+        benchmarks); they escape the run's process group and would otherwise run forever."""
+        pids = await procs.reap(folders)
+        if pids:
+            await self.bus.emit(
+                "processes_stopped", {"count": len(pids), "reason": why}, project_id=project_id
+            )
+
+    async def _stop_runs_out_of_credit(self, active: list[dict]) -> None:
+        """A prepaid balance at $0 (OpenRouter) stops new work and running work alike: every
+        minute a run continues spends money that is not there."""
+        if not active:
+            return
+        broke = {
+            row["account"]
+            for row in await self.store.quota_state()
+            if row["window_name"] == "credits" and row["status"] == "blocked"
+        }
+        for run in active:
+            if run["account"] in broke and run["id"] in self.runner.live_run_ids:
+                await self.runner.kill(run["id"], f"out of credit: {run['account']} balance is $0")
+
     def tier_of(self, spec: ProjectSpec, agent: dict) -> str:
+        # From the agent's own (home) model, not whatever stand-in it is on right now.
         role = spec.role(agent["role"])
-        return role.tier if role and role.tier else default_tier(agent_target(agent))
+        return role.tier if role and role.tier else default_tier(home_target(spec, agent))
 
     def _pick_agent(
         self,
@@ -419,25 +446,45 @@ class Dispatcher:
         }
 
     def _options(self, spec: ProjectSpec, agent: dict) -> list[Target]:
+        """Where this agent may go when its provider runs out, best first: its configured
+        fallbacks, then the stand-ins for its tier (Opus 5.5 <-> GPT-6.2-Sol for frontier),
+        then same-or-stronger models, and only then weaker ones. A frontier chief must not
+        drop to a cheap teammate while a frontier model still has capacity."""
         if agent["kind"] == RoleKind.CHIEF:
             own = spec.chief.fallback
         else:
             role = spec.role(agent["role"])
             own = role.fallback if role else []
+        tier = self.tier_of(spec, agent)
         return candidates(
-            [*own, *self._team_fallback(spec, agent)], spec.default_fallback, DEFAULT_CATALOG
+            [*own, *FAILOVER_PAIRS.get(tier, ()), *self._ranked_pool(spec, tier)],
+            spec.default_fallback,
+            DEFAULT_CATALOG,
         )
 
-    def _team_fallback(self, spec: ProjectSpec, agent: dict) -> list[Target]:
-        """The project's own models, closest in strength first, before the global catalog."""
-        if not spec.uses_team:
-            return []
-        rank = tier_rank(self.tier_of(spec, agent))
-        members = sorted(
-            (role for role in spec.roles if role.kind == RoleKind.MEMBER),
-            key=lambda role: (abs(tier_rank(role.tier) - rank), -tier_rank(role.tier)),
-        )
-        return [Target(harness=r.harness, model=r.model, provider=r.provider) for r in members]
+    def _ranked_pool(self, spec: ProjectSpec, tier: str) -> list[Target]:
+        """Team models and the installed catalog, ordered: same tier, then stronger, then
+        weaker (nearest first); team members win ties."""
+        rank = tier_rank(tier)
+        installed = set(self.runner.adapters)
+        pool: list[tuple[tuple, Target]] = []
+        team = [r for r in spec.roles if r.kind == RoleKind.MEMBER] if spec.uses_team else []
+        for index, role in enumerate(team):
+            target = Target(harness=role.harness, model=role.model, provider=role.provider)
+            pool.append(((*self._tier_key(role.tier, rank), 0, index), target))
+        for index, entry in enumerate(catalog()):
+            if entry.listed and entry.target.harness in installed:
+                pool.append(((*self._tier_key(entry.tier, rank), 1, index), entry.target))
+        return [target for _, target in sorted(pool, key=lambda item: item[0])]
+
+    @staticmethod
+    def _tier_key(tier: str | None, rank: int) -> tuple[int, int]:
+        other = tier_rank(tier)
+        if other == rank:
+            return (0, 0)
+        if other > rank:
+            return (1, other - rank)
+        return (2, rank - other)
 
     async def resolve_target(
         self, project: dict, spec: ProjectSpec, agent: dict, between_tasks: bool
@@ -467,6 +514,32 @@ class Dispatcher:
                 from_target=current,
             )
             return home
+
+        # On a weaker automatic stand-in while home is still out: move up to the best model of
+        # the agent's own tier that has capacity (e.g. Haiku -> Opus or GPT-6.2-Sol).
+        if (
+            between_tasks
+            and current != home
+            and (agent["swap_reason"] or "").startswith("auto:")
+            and current_health.status == "healthy"
+            and tier_rank(default_tier(current)) < tier_rank(self.tier_of(spec, agent))
+        ):
+            # Unlike a failover, the same provider is fine here (Haiku -> Opus on Claude).
+            floor = tier_rank(default_tier(current))
+            for better in options:
+                state = health.get(self.runner.account_of(better))
+                if (state is None or state.status == "healthy") and tier_rank(
+                    default_tier(better)
+                ) > floor:
+                    await self._swap(
+                        project,
+                        agent,
+                        better,
+                        "auto: back up to its tier while its own model is out",
+                        automatic=True,
+                        from_target=current,
+                    )
+                    return better
 
         decision = decide(current_health, spec.policy, now)
         notice_key = f"{agent['id']}"
@@ -752,6 +825,7 @@ class Dispatcher:
             [self._describe(n) for n in news],
             messages,
             first=not tasks,
+            stand_in=await self._stand_in_review(project["id"], chief["id"]),
         )
         await self.store.mark_delivered([m["id"] for m in messages])
         resume = chief["session_id"] if chief["session_target"] == target.label() else None
@@ -789,6 +863,47 @@ class Dispatcher:
         flowing = any(task["status"] in ("ready", "running", "review", "merging") for task in tasks)
         return not flowing
 
+    async def _stand_in_review(self, project_id: str, chief_id: str) -> str | None:
+        """When the chief is back on its own model after an automatic swap, summarize what the
+        stand-in model decided meanwhile, once, so the chief can check it."""
+        handoffs = await self.store.list_events(
+            project_id=project_id, agent_id=chief_id, kinds=["handoff"], limit=20, newest=True
+        )
+        if not handoffs or not handoffs[-1]["payload"].get("reason", "").startswith(
+            "returned to home"
+        ):
+            return None
+        back = handoffs[-1]
+        last_runs = await self.store.list_runs(agent_id=chief_id, limit=1)
+        if last_runs and last_runs[0]["started_at"] > back["ts"]:
+            return None  # already reviewed on an earlier turn
+        away = next((e for e in reversed(handoffs[:-1]) if e["payload"].get("automatic")), None)
+        if away is None:
+            return None
+        events = await self.store.list_events(
+            project_id=project_id,
+            after_id=away["id"],
+            kinds=["task_created", "task_assigned", "task_cancelled", "handoff", "message"],
+            limit=200,
+        )
+        decided = []
+        for event in events:
+            if event["id"] >= back["id"]:
+                break
+            payload = event["payload"]
+            by_chief = (
+                payload.get("by") == chief_id
+                or (event["kind"] == "message" and payload.get("from") == chief_id)
+                or (event["kind"] == "handoff" and payload.get("reason", "").startswith("chief:"))
+            )
+            if by_chief:
+                decided.append(self._describe(event))
+        if not decided:
+            return None
+        return prompts.stand_in_review(
+            away["payload"].get("to", "another model"), away["ts"], back["ts"], decided
+        )
+
     @staticmethod
     def _is_news_for_chief(event: dict, chief_id: str) -> bool:
         """Things the chief did itself are not news to it; messages count only if to it."""
@@ -806,6 +921,14 @@ class Dispatcher:
             detail = payload.get("body", "")
         if event["kind"] == "goal_changed":
             detail = f"the human changed the project goal to: {payload.get('goal')}"
+        if event["kind"] in ("task_created", "task_assigned"):
+            who = payload.get("agent") or (payload.get("tier") and f"any {payload['tier']}")
+            title = payload.get("title", "")
+            detail = f"{title} -> {who or payload.get('role') or 'unassigned'}".strip()
+            if payload.get("why"):
+                detail += f" ({payload['why']})"
+        if event["kind"] == "task_cancelled":
+            detail = "cancelled"
         subject = event["task_id"] or event["agent_id"] or ""
         return f"{event['kind']} {subject}: {str(detail)[:400]}".strip()
 
@@ -864,7 +987,7 @@ class Dispatcher:
         # A run cut short by a quota limit or a restart did no real turn of work; don't let
         # those use up the task's turn limit (a long outage would otherwise fail tasks).
         not_a_turn = outcome.status == "rate_limited" or outcome.reason.startswith(
-            "control plane shutting down"
+            ("control plane shutting down", "out of credit")
         )
         turns = max(0, task["turns"] - 1) if not_a_turn else task["turns"]
         await self.store.update_task(task["id"], status="ready", turns=turns)
@@ -1202,6 +1325,7 @@ class Dispatcher:
             )
             if result.ok:
                 await self.store.update_task(task["id"], status="done", merge_sha=result.sha)
+                await self._reap(project["id"], [Path(task["worktree"])], "task merged")
                 await gitops.remove_worktree(spec.repo, Path(task["worktree"]))
                 await self.bus.emit("merged", {"sha": result.sha, "notes": result.notes}, **base)
                 await self.alerts.send(
@@ -1358,15 +1482,19 @@ class Dispatcher:
         self.wake()
         return await self.store.get_project(project_id)
 
-    async def cancel_task(self, task_id: str) -> dict:
+    async def cancel_task(self, task_id: str, by: str = "user") -> dict:
         task = await self.store.get_task(task_id)
         if not task:
             raise SwarmError(f"no task {task_id}")
         for run in await self.store.active_runs(task["project_id"]):
             if run["task_id"] == task_id:
                 await self.runner.kill(run["id"], "task cancelled")
+        if task["worktree"]:
+            await self._reap(task["project_id"], [Path(task["worktree"])], "task cancelled")
         task = await self.store.update_task(task_id, status="cancelled")
-        await self.bus.emit("task_cancelled", {}, project_id=task["project_id"], task_id=task_id)
+        await self.bus.emit(
+            "task_cancelled", {"by": by}, project_id=task["project_id"], task_id=task_id
+        )
         return task
 
     async def retry_task(self, task_id: str) -> dict:

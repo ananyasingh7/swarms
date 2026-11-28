@@ -48,13 +48,16 @@ async def test_openrouter_and_codex_polling(store, tmp_path):
     await http.aclose()
 
 
-async def test_empty_openrouter_balance_blocks(store, tmp_path):
+@pytest.mark.parametrize(
+    ("usage", "status"), [(9.9, "healthy"), (10.0, "exhausted"), (10.1, "exhausted")]
+)
+async def test_openrouter_blocks_at_zero_balance(store, tmp_path, usage, status):
     http = httpx.AsyncClient(
-        transport=openrouter_transport({"limit": None}, {"total_credits": 10, "total_usage": 9.9})
+        transport=openrouter_transport({"limit": None}, {"total_credits": 10, "total_usage": usage})
     )
     monitor = QuotaMonitor(store, tmp_path / "none", "sk-test", http)
     await monitor.poll_once()
-    assert (await monitor.health("openrouter", 90)).status == "exhausted"
+    assert (await monitor.health("openrouter", 90)).status == status
     await http.aclose()
 
 

@@ -1,6 +1,7 @@
 # ABOUTME: Chief-directed teams: the chief routes tasks by agent or tier, idle agents stay idle,
 # ABOUTME: reviewers come from another provider, goal edits wake the chief, delete kills runs.
 import os
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -237,3 +238,96 @@ async def test_agent_roles_follow_the_work_they_do(swarm):
     assert roles["demo.fake-work-1"]["counts"] == {"engineer": 1}
     assert roles["demo.fake-verify-1"]["last"] == "reviewer"
     assert roles["demo.chief-1"]["counts"]["chief"] >= 1
+
+
+async def test_frontier_failover_goes_opus_then_sol_before_weaker_teammates(swarm):
+    from swarm.policy import choose_replacement
+    from swarm.quota import AccountHealth
+
+    text = (
+        "project: demo\nrepo: " + str(swarm.tmp / "repo") + "\ngoal: g\n"
+        "chief: {harness: agy, model: gemini-4-neon-high}\n"
+        "team:\n  - {harness: claude, model: claude-haiku-5-5}\n"
+    )
+    await swarm.dispatcher.create_project(text)
+    chief = await swarm.store.get_agent("demo.chief-1")
+    spec = ProjectSpec.from_yaml(text)
+    options = swarm.dispatcher._options(spec, chief)
+    labels = [o.label() for o in options]
+    assert labels[:2] == ["claude:claude-opus-5-5", "codex:gpt-6.2-sol"]
+    assert labels.index("claude:claude-haiku-5-5") > labels.index("codex:gpt-6.2-sol")
+    account = swarm.dispatcher.runner.account_of
+    out = {"antigravity-gemini"}
+
+    def health(name):
+        status = "exhausted" if name in out else "healthy"
+        return AccountHealth(name, status, None, None, "")
+
+    neon = Target(harness="agy", model="gemini-4-neon-high")
+    assert choose_replacement(neon, options, account, health).label() == "claude:claude-opus-5-5"
+    out.add("anthropic")  # Opus out: Sol takes over
+    assert choose_replacement(neon, options, account, health).label() == "codex:gpt-6.2-sol"
+    out.discard("anthropic")
+    sol = Target(harness="codex", model="gpt-6.2-sol")
+    out.add("openai")  # and the other way round
+    assert choose_replacement(sol, options, account, health).label() == "claude:claude-opus-5-5"
+
+
+async def test_returning_chief_reviews_the_stand_ins_decisions(swarm):
+    await swarm.dispatcher.create_project(team_yaml(swarm.tmp / "repo", [CHEAP]))
+    chief, bus = "demo.chief-1", swarm.bus
+    away = {
+        "from": "agy:gemini-4-neon-high",
+        "to": "claude:claude-haiku-5-5",
+        "reason": "auto: rate limited",
+        "automatic": True,
+    }
+    await bus.emit("handoff", away, project_id="demo", agent_id=chief)
+    await bus.emit(
+        "task_created",
+        {"title": "rewrite the parser", "agent": "demo.fake-work-1", "by": chief},
+        project_id="demo",
+    )
+    await bus.emit("task_created", {"title": "user idea", "by": "user"}, project_id="demo")
+    back = {
+        "from": "claude:claude-haiku-5-5",
+        "to": "agy:gemini-4-neon-high",
+        "reason": "returned to home target after quota reset",
+        "automatic": False,
+    }
+    await bus.emit("handoff", back, project_id="demo", agent_id=chief)
+    review = await swarm.dispatcher._stand_in_review("demo", chief)
+    assert "claude:claude-haiku-5-5 stood in as chief" in review
+    assert "rewrite the parser" in review and "user idea" not in review
+    await swarm.store.create_run(
+        project_id="demo",
+        agent_id=chief,
+        task_id=None,
+        kind="chief",
+        harness="agy",
+        account="a",
+        prompt="p",
+        instructions="i",
+    )
+    assert await swarm.dispatcher._stand_in_review("demo", chief) is None  # only once
+
+
+async def test_agent_on_a_weak_stand_in_moves_up_to_its_tier(swarm):
+    text = (
+        "project: demo\nrepo: " + str(swarm.tmp / "repo") + "\ngoal: g\n"
+        "chief: {harness: agy, model: gemini-4-neon-high}\n"
+        "team:\n  - {harness: claude, model: claude-haiku-5-5}\n"
+    )
+    await swarm.dispatcher.create_project(text)
+    chief = await swarm.store.get_agent("demo.chief-1")
+    spec = ProjectSpec.from_yaml(text)
+    assert swarm.dispatcher.tier_of(spec, chief) == "frontier"
+    await swarm.store.set_agent_target(
+        chief["id"], "claude", "claude-haiku-5-5", None, "auto: rate limited"
+    )
+    await swarm.store.set_hold("antigravity-gemini", datetime.now(UTC) + timedelta(hours=1), "out")
+    chief = await swarm.store.get_agent("demo.chief-1")
+    assert swarm.dispatcher.tier_of(spec, chief) == "frontier"  # not Haiku's tier
+    project = await swarm.store.get_project("demo")
+    target = await swarm.dispatcher.resolve_target(project, spec, chief, between_tasks=True)
+    assert target.label() == "claude:claude-opus-5-5"

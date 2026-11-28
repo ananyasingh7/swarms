@@ -21,7 +21,8 @@ DEFAULT_HOLD = timedelta(minutes=30)
 # A spent prepaid balance only comes back when someone tops it up.
 BALANCE_HOLD = timedelta(hours=6)
 # Below this OpenRouter balance, runs would start failing mid-task: treat it as exhausted.
-MIN_OPENROUTER_BALANCE_USD = 0.25
+# Blocked at $0: no new OpenRouter work, and runs in progress are stopped (dispatcher).
+MIN_OPENROUTER_BALANCE_USD = 0.0
 
 
 @dataclass(frozen=True)
@@ -193,7 +194,7 @@ class QuotaMonitor:
                     "credits",
                     None,
                     None,
-                    "blocked" if remaining < MIN_OPENROUTER_BALANCE_USD else "allowed",
+                    "blocked" if remaining <= MIN_OPENROUTER_BALANCE_USD else "allowed",
                     f"openrouter ${remaining:.2f} left",
                 )
             )

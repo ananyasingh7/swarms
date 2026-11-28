@@ -39,6 +39,15 @@ own usage pages. Harnesses: claude, codex, grok, opencode, pi, hermes.
   healthiest other provider). The new agent gets the task, the last checkpoint (its own
   `swarmctl checkpoint` notes, or one synthesized from the run log), and the git progress.
   When the home provider recovers, the agent swaps back between tasks.
+- **Failover keeps the tier**: an agent that runs out moves to a model of its own tier first
+  (frontier: Claude Opus 5.5 and GPT-6.2-Sol back each other up; strong: Sonnet), then stronger,
+  and only then weaker. An agent left on a weaker stand-in moves back up between tasks, and a
+  chief returning from a stand-in reviews what the stand-in decided. Reset times in limit errors
+  ("Resets in 1h1m5s") are honoured, so a provider is retried when it actually resets.
+- **Prepaid balances**: at $0 on OpenRouter, new work stops and running OpenRouter agents are
+  stopped and handed off.
+- **Leftovers**: stopping or deleting a project, or cancelling or merging a task, also stops any
+  processes agents left running in its folders (detached servers, benchmarks).
 - **Merges** are automatic only when a verifier on a *different provider* than the author
   approves and the project's checks pass. Every merge is tagged `swarm/merge/<task>` and can
   be reverted from the task page. The "merge: auto / human gate" toggle is the kill switch.

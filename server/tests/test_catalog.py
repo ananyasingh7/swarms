@@ -11,7 +11,7 @@ def test_codex_tiers_follow_line_and_generation():
     newest = (6, 2)
     assert catalog.codex_tier("gpt-6.2-astra", newest) == "frontier"
     assert catalog.codex_tier("gpt-6-astra", newest) == "strong"
-    assert catalog.codex_tier("gpt-6.2-sol", newest) == "strong"
+    assert catalog.codex_tier("gpt-6.2-sol", newest) == "frontier"  # ranked with Opus 5.5
     assert catalog.codex_tier("gpt-6.1-sol", newest) == "strong"
     assert catalog.codex_tier("gpt-6-sol", newest) == "standard"
     assert catalog.codex_tier("gpt-6-luna", newest) == "cheap"

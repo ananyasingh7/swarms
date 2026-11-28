@@ -352,3 +352,46 @@ async def test_delete_project_cleans_worktrees_and_run_artifacts(swarm):
     assert not any(path.exists() for path in run_dirs)
     assert not (swarm.tmp / "worktrees" / "demo").exists()
     assert await swarm.store.get_project("demo") is None
+
+
+async def test_running_work_stops_when_a_prepaid_balance_hits_zero(swarm):
+    repo = swarm.tmp / "repo"
+    fallback = ", fallback: [{harness: fake, model: work, provider: acct-b}]"
+    await start(swarm, project_yaml(repo, builder("hang", "acct-a", fallback) + VERIFY))
+
+    async def hanging():
+        runs = await swarm.store.active_runs("demo")
+        return [r for r in runs if r["kind"] == "work"]
+
+    await drive(swarm, hanging)
+    [run] = await hanging()
+    await swarm.store.record_quota(
+        QuotaSample("acct-a", "credits", None, None, "blocked", "openrouter $0.00 left")
+    )
+
+    async def stopped():
+        finished = await swarm.store.get_run(run["id"])
+        return finished["status"] != "running" and finished
+
+    finished = await drive_until(swarm, stopped)
+    assert finished["exit_reason"].startswith("out of credit")
+
+    async def moved():
+        runs = await swarm.store.list_runs(task_id=run["task_id"])
+        return any(r["account"] == "acct-b" for r in runs)
+
+    await drive(swarm, moved)
+    task = await swarm.store.get_task(run["task_id"])
+    assert task["turns"] == 1  # the stopped run was not counted as a turn
+
+
+async def drive_until(svc, until):
+    result = None
+
+    async def done():
+        nonlocal result
+        result = await until()
+        return result
+
+    await drive(svc, done)
+    return result
