@@ -189,7 +189,7 @@ function ChiefChat({ board, events, reload }) {
   // The thread: your messages, messages agents send each other, and what the chief says back.
   const said = events.filter((e) => e.agent_id === chiefId && e.kind === 'text').slice(-12)
   const thread = [
-    ...board.messages.map((m) => ({ key: `m${m.id}`, at: m.created_at, who: m.from_agent ? shortAgent(m.from_agent) : 'you', to: shortAgent(m.to_agent), body: m.body, mine: !m.from_agent })),
+    ...board.messages.map((m) => ({ key: `m${m.id}`, at: m.created_at, who: m.from_agent ? shortAgent(m.from_agent) : 'you', to: m.to_agent === 'user' ? 'you' : shortAgent(m.to_agent), body: m.body, mine: !m.from_agent })),
     ...said.map((e) => ({ key: `e${e.id}`, at: e.ts, who: 'chief-1', to: null, body: e.payload.text, mine: false })),
   ].sort((a, b) => new Date(a.at) - new Date(b.at)).slice(-40)
   useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight }, [thread.length])

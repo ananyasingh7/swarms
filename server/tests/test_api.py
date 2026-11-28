@@ -169,6 +169,11 @@ async def test_swarmctl_cli(client, swarm):
     assert "now pi:m" in swap.stdout
     assert "added demo.builder-2" in (await run_ctl("agent", "add", "builder")).stdout
     assert (await run_ctl("msg", "demo.builder-1", "hello")).returncode == 0
+    assert (await run_ctl("msg", "user", "status: all good")).returncode == 0
+    board = (await client.get("/api/projects/demo")).json()
+    assert any(
+        m["to_agent"] == "user" and m["body"] == "status: all good" for m in board["messages"]
+    )
     assert (await run_ctl("quota")).returncode == 0
     assert (await run_ctl("logs", "demo.chief-1")).returncode == 0
     fail = await run_ctl("done", "--summary", "x")

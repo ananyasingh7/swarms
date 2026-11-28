@@ -1367,11 +1367,13 @@ class Dispatcher:
         if to_agent == "chief":
             to_agent = f"{project_id}.chief-1"
         if to_agent == "user":
+            # Kept as a chat message so it shows in the dashboard, and sent as an alert.
+            message = await self.store.add_message(project_id, "user", body, from_agent)
             await self.alerts.send(f"msg:{body[:40]}", f"[{project_id}] {from_agent}: {body}")
             await self.bus.emit(
                 "human_request", {"body": body}, project_id=project_id, agent_id=from_agent
             )
-            return {"to": "user"}
+            return message
         if not await self.store.get_agent(to_agent):
             raise SwarmError(f"no agent {to_agent}")
         message = await self.store.add_message(project_id, to_agent, body, from_agent)
