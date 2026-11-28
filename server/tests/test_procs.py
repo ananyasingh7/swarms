@@ -46,3 +46,33 @@ async def test_stopping_a_project_stops_detached_processes(swarm):
         for process in (outside, detached):
             if process.poll() is None:
                 os.kill(process.pid, 9)
+
+
+def test_busy_cpu_counts_descendants_and_detached_folder_processes():
+    tree = procs.parse_ps_tree(
+        "  1     0   0.0 launchd\n"
+        " 50     1   0.2 claude -p work\n"  # the run's harness
+        " 51    50   0.0 /bin/zsh -c sleep\n"
+        " 52    51  30.0 cargo build\n"  # child of the run
+        " 60     1 120.0 /x/wt/demo/t_1/llama-server -m model\n"  # detached, by command line
+        " 61     1  40.0 python bench.py\n"  # detached, by working folder
+        " 70     1  99.0 unrelated\n"
+    )
+    cwds = {61: "/x/wt/demo/t_1", 70: "/Users/me"}
+    assert procs.busy_cpu(tree, cwds, [50], []) == 30.2
+    assert procs.busy_cpu(tree, cwds, [50], ["/x/wt/demo/t_1"]) == 190.2
+    assert procs.busy_cpu(tree, cwds, [999], []) == 0
+
+
+async def test_run_is_busy_sees_a_detached_cpu_burner(tmp_path):
+    folder = tmp_path / "t_busy"
+    folder.mkdir()
+    burner = subprocess.Popen(  # noqa: ASYNC220
+        [sys.executable, "-c", "while True: pass"], cwd=folder, start_new_session=True
+    )
+    try:
+        await asyncio.sleep(1.5)  # let ps see the CPU use
+        assert await procs.run_is_busy(None, folder)
+        assert not await procs.run_is_busy(None, tmp_path / "elsewhere")
+    finally:
+        os.kill(burner.pid, 9)

@@ -1,5 +1,5 @@
 # ABOUTME: Finds and stops processes an agent left behind under a project's or task's folder,
-# ABOUTME: including detached ones (nohup, setsid) that escaped the run's process group.
+# ABOUTME: including detached ones (nohup, setsid), and tells whether a quiet run is still busy.
 from __future__ import annotations
 
 import asyncio
@@ -68,3 +68,54 @@ async def reap(folders: list[Path], grace_seconds: float = 3.0) -> list[int]:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, signal.SIGKILL)
     return pids
+
+
+def parse_ps_tree(output: str) -> dict[int, tuple[int, float, str]]:
+    """`ps -axo pid=,ppid=,%cpu=,command=` -> {pid: (ppid, cpu, command)}."""
+    rows: dict[int, tuple[int, float, str]] = {}
+    for line in output.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+            try:
+                rows[int(parts[0])] = (
+                    int(parts[1]),
+                    float(parts[2]),
+                    parts[3] if len(parts) > 3 else "",
+                )
+            except ValueError:
+                continue
+    return rows
+
+
+def busy_cpu(
+    tree: dict[int, tuple[int, float, str]],
+    cwds: dict[int, str],
+    root_pids: list[int],
+    folders: list[str],
+) -> float:
+    """CPU (percent) used by a run's descendants plus anything working in its task folder
+    (detached benchmarks and servers re-parent to launchd, so the folder finds them)."""
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _, _) in tree.items():
+        children.setdefault(ppid, []).append(pid)
+    found: set[int] = set()
+    stack = [pid for pid in root_pids if pid]
+    while stack:
+        pid = stack.pop()
+        if pid in found:
+            continue
+        found.add(pid)
+        stack.extend(children.get(pid, []))
+    commands = {pid: row[2] for pid, row in tree.items()}
+    found |= set(left_behind(commands, cwds, folders, set())) if folders else set()
+    return sum(tree[pid][1] for pid in found if pid in tree)
+
+
+async def run_is_busy(root_pid: int | None, folder: Path | None, min_cpu: float = 5.0) -> bool:
+    _, ps_out = await run(["ps", "-axo", "pid=,ppid=,%cpu=,command="], Path.home(), 15.0)
+    cwds: dict[int, str] = {}
+    roots = [str(folder.resolve())] if folder else []
+    if roots:
+        _, lsof_out = await run(["lsof", "-d", "cwd", "-Fpn"], Path.home(), 30.0)
+        cwds = parse_lsof_cwd(lsof_out)
+    return busy_cpu(parse_ps_tree(ps_out), cwds, [root_pid or 0], roots) >= min_cpu

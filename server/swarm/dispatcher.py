@@ -290,9 +290,7 @@ class Dispatcher:
         for run in active:
             idle_for = now - run["last_event_at"]
             if idle_for > timedelta(minutes=policy.stall_minutes):
-                await self.runner.kill(
-                    run["id"], f"stalled: no output for {idle_for.total_seconds() / 60:.0f} min"
-                )
+                await self._stalled(project["id"], run, idle_for)
         await self._stop_runs_out_of_credit(active)
         await self._merge_ready(project, spec)
         if paused:
@@ -326,6 +324,26 @@ class Dispatcher:
             if started:
                 agents.remove(agent)
                 capacity -= 1
+
+    async def _stalled(self, project_id: str, run: dict, idle_for: timedelta) -> None:
+        """No output for a while is not proof of a hang: a benchmark or build can run quietly
+        for an hour. Kill only when nothing the run started is using CPU, and then also stop
+        what it left in its folder, so the next attempt does not stack a second copy."""
+        task = await self.store.get_task(run["task_id"]) if run["task_id"] else None
+        folder = Path(task["worktree"]) if task and task["worktree"] else None
+        if await procs.run_is_busy(run["pid"], folder):
+            await self.store.touch_run(run["id"])
+            await self._notice(
+                {"id": project_id},
+                {"id": run["agent_id"]},
+                "still_working",
+                {"reason": "quiet but busy: its processes are using CPU", "run": run["id"]},
+            )
+            return
+        minutes = idle_for.total_seconds() / 60
+        await self.runner.kill(run["id"], f"stalled: no output or CPU use for {minutes:.0f} min")
+        if folder:
+            await self._reap(project_id, [folder], "run stalled")
 
     async def _reap(self, project_id: str, folders: list[Path], why: str) -> None:
         """Stop processes agents left running under these folders (detached servers,
