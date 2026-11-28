@@ -1,0 +1,47 @@
+# ABOUTME: Packaging and tooling config (pytest, ruff, coverage) for the Swarm control plane.
+[project]
+name = "swarm-server"
+version = "0.1.0"
+requires-python = ">=3.13"
+
+[project.scripts]
+swarmctl = "swarm.ctl:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["swarm*"]
+
+[tool.setuptools.package-data]
+swarm = ["store/migrations/*.sql", "prompts/*.md"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--cov=swarm --cov-report=term-missing"
+markers = ["postgres: needs the local swarm_test database"]
+
+[tool.coverage.run]
+omit = ["swarm/serve.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S"]
+# ASYNC109/240: timeouts are passed to wait_for, and local path checks are trivial.
+ignore = ["S101", "S603", "S607", "ASYNC109", "ASYNC240"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S108", "E501", "ASYNC110", "ASYNC221"]
+# Column names come from fixed allowlists; every value is a bound parameter.
+"swarm/store/db.py" = ["S608"]

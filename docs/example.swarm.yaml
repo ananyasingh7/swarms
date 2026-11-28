@@ -1,0 +1,37 @@
+# ABOUTME: Example project config (the one used to test Swarm end to end).
+project: maze-chase
+repo: ~/swarm-test/maze-chase
+goal: >-
+  An original terminal maze-chase game in Rust (cargo project, crossterm for the terminal).
+  The player is a lantern-bearer named Wisp collecting glowing spores in a hand-made maze while
+  three original "moth" enemies with distinct chase behaviours hunt them; eating a rare sun-seed
+  lets Wisp scare the moths for a few seconds. Score, lives, level reset, and a win screen.
+  This must be an original design: do not copy Pac-Man's name, characters, maze layout, or look.
+  Keep the game logic in a library module with unit tests; `cargo build` and `cargo test` pass.
+chief:
+  harness: claude
+  model: sonnet
+  fallback: [codex]
+  heartbeat_minutes: 8
+roles:
+  - name: builder
+    kind: worker
+    count: 2
+    harness: codex
+    fallback:
+      - {harness: pi, model: "~z-ai/glm-flash-latest", provider: openrouter}
+      - "claude:sonnet"
+  - name: verify
+    kind: verifier
+    harness: claude
+    model: sonnet
+    fallback: ["opencode:openrouter/z-ai/glm-5.3-flash"]
+policy:
+  quota_threshold_pct: 90
+  max_concurrent: 3
+  stall_minutes: 12
+  run_timeout_minutes: 40
+  max_turns_per_task: 8
+  merge: auto
+  checks: ["[ ! -f Cargo.toml ] || cargo build --quiet", "[ ! -f Cargo.toml ] || cargo test --quiet"]
+  daily_budget_usd: {openrouter: 1.5}

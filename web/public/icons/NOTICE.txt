@@ -1,0 +1,3 @@
+Icons in this folder (harness logos and the chrome icons) and the fonts in ../fonts come from
+herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0 (LICENSE-herdr.txt).
+Geist and JetBrains Mono are under the SIL Open Font License (../fonts/OFL*.txt).

@@ -1,0 +1,220 @@
+# ABOUTME: Adapter tests replaying stdout recorded from real headless runs of each harness.
+import json
+from pathlib import Path
+
+import pytest
+
+from swarm.adapters import RunSpec, build_registry
+from swarm.adapters.codex import latest_rate_limits, rate_limit_samples
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def registry(tmp_path):
+    return build_registry(tmp_path)
+
+
+def replay(adapter, name, account="acct"):
+    events = []
+    for line in (FIXTURES / name).read_text().splitlines():
+        events.extend(adapter.parse_line(line, account))
+    return events
+
+
+def kinds(events):
+    return [event.kind for event in events]
+
+
+def spec(tmp_path, **kw):
+    base = dict(run_id="r1", prompt="do it", instructions="be good", cwd=tmp_path)
+    base.update(kw)
+    return RunSpec(**base)
+
+
+FULL_AUTO_FLAGS = {
+    "claude": "--dangerously-skip-permissions",
+    "codex": "--dangerously-bypass-approvals-and-sandbox",
+    "opencode": "--auto",
+    "pi": "--approve",
+    "hermes": "--yolo",
+    "grok": "--always-approve",
+    "agy": "--dangerously-skip-permissions",
+}
+
+
+@pytest.mark.parametrize("harness", sorted(FULL_AUTO_FLAGS))
+def test_every_command_runs_with_full_permissions(registry, tmp_path, harness):
+    adapter = registry[harness]
+    for resume in (None, "sess-1"):
+        argv = adapter.build_command(spec(tmp_path, resume_session=resume, model="m"))
+        assert FULL_AUTO_FLAGS[harness] in argv
+
+
+def test_grok_stream_resume_and_rules(registry, tmp_path):
+    events = replay(registry["grok"], "grok_messages.jsonl")
+    assert events[0].kind == "session" and events[0].data["session_id"]
+    assert {"thinking", "tool_call", "tool_result", "text"} <= set(kinds(events))
+    [result_event] = [event for event in events if event.kind == "tool_result"]
+    # Grok wraps output as JSON with a byte array; the transcript wants readable text.
+    assert result_event.data["output"].startswith("exit: 0\nerr.txt")
+    assert result_event.data["is_error"] is False
+    result = events[-1]
+    assert result.kind == "result" and result.data["success"] and result.data["cost_usd"] > 0
+    argv = registry["grok"].build_command(spec(tmp_path, resume_session="s1", model="grok-4.7"))
+    assert argv[argv.index("--resume") + 1] == "s1" and argv[argv.index("-m") + 1] == "grok-4.7"
+    assert argv[argv.index("--rules") + 1] == "be good"
+    assert "bypassPermissions" in argv
+    assert registry["grok"].provider_account("grok-4.7", None) == "xai"
+
+
+def test_agy_stream_assembles_text_and_pairs_tools(registry, tmp_path):
+    events = replay(registry["agy"], "agy.jsonl")
+    assert events[0].kind == "session" and events[0].data["session_id"]
+    texts = [e.data["text"] for e in events if e.kind == "text"]
+    assert texts[0] == "DONE"
+    assert texts[-1].startswith("Earlier, I created a file named") and texts[-1].endswith('"hi".')
+    calls = [e for e in events if e.kind == "tool_call"]
+    results = [e for e in events if e.kind == "tool_result"]
+    assert [c.data["id"] for c in calls] == [r.data["id"] for r in results]
+    assert [r.data["is_error"] for r in results] == [False, True]  # cat missing.txt fails
+    assert [e.data["success"] for e in events if e.kind == "result"] == [True, True]
+    argv = registry["agy"].build_command(
+        spec(tmp_path, resume_session="c1", model="gemini-4-neon-high")
+    )
+    assert argv[argv.index("--conversation") + 1] == "c1"
+    assert registry["agy"].provider_account("gemini-3.8-flash-low", None) == "antigravity-gemini"
+    assert (
+        registry["agy"].provider_account("claude-opus-5-5-high", None) == "antigravity-claude-gpt"
+    )
+
+
+def test_agy_error_line_fails_the_run(registry):
+    events = registry["agy"].parse_line('error: invalid model selection (--model "x")', "g")
+    assert [e.kind for e in events] == ["error", "result"]
+    assert events[1].data["success"] is False
+
+
+def test_claude_stream(registry):
+    events = replay(registry["claude"], "claude_tool.jsonl")
+    assert kinds(events)[0] == "session"
+    assert events[0].data["session_id"]
+    assert "tool_call" in kinds(events) and "tool_result" in kinds(events)
+    quota = [event.quota for event in events if event.kind == "quota"]
+    assert {sample.window for sample in quota} == {"five_hour", "seven_day"}
+    assert all(0 <= sample.used_pct <= 100 for sample in quota)
+    assert quota[0].resets_at.year >= 2026
+    result = [event for event in events if event.kind == "result"][-1]
+    assert result.data["success"] and result.data["cost_usd"] > 0
+
+
+def test_claude_rejected_rate_limit_becomes_rate_limited(registry):
+    line = json.dumps(
+        {
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "status": "rejected",
+                "resetsAt": 1795768800,
+                "rateLimitType": "five_hour",
+                "unifiedWindows": {"five_hour": {"utilization": 1.0, "status": "rejected"}},
+            },
+        }
+    )
+    events = registry["claude"].parse_line(line, "anthropic")
+    assert kinds(events) == ["quota", "rate_limited"]
+    assert events[1].quota.status == "blocked" and events[1].quota.resets_at
+
+
+def test_claude_command_resume_and_system_prompt(registry, tmp_path):
+    argv = registry["claude"].build_command(spec(tmp_path, resume_session="abc", model="sonnet"))
+    assert argv[argv.index("--resume") + 1] == "abc"
+    assert argv[argv.index("--append-system-prompt") + 1] == "be good"
+    assert argv[2] == "do it"
+
+
+def test_codex_stream_and_rollout(registry, tmp_path):
+    events = replay(registry["codex"], "codex_tool.jsonl")
+    assert kinds(events)[0] == "session"
+    assert "error" not in kinds(events)  # config warnings are noise, not errors
+    assert "tool_call" in kinds(events) and "tool_result" in kinds(events)
+    assert events[-1].kind == "result"
+    limits = latest_rate_limits(FIXTURES / "codex_rollout_tail.jsonl")
+    samples = rate_limit_samples(limits, "openai")
+    assert [sample.window for sample in samples] == ["five_hour", "seven_day"]
+    assert samples[0].used_pct == 78.0
+
+
+def test_codex_resume_command_puts_prompt_last(registry, tmp_path):
+    argv = registry["codex"].build_command(spec(tmp_path, resume_session="t1"))
+    assert argv[:4] == ["codex", "exec", "resume", "t1"]
+    assert argv[-1] == "do it"  # no instructions resent on resume
+    fresh = registry["codex"].build_command(spec(tmp_path))
+    assert fresh[-1].startswith("be good")
+
+
+async def test_codex_after_run_reads_rollout(tmp_path):
+    sessions = tmp_path / "2026" / "11"
+    sessions.mkdir(parents=True)
+    (sessions / "rollout-x-abc.jsonl").write_text(
+        (FIXTURES / "codex_rollout_tail.jsonl").read_text()
+    )
+    adapter = build_registry(tmp_path)["codex"]
+    events = await adapter.after_run(spec(tmp_path), "openai", "abc")
+    assert [event.quota.used_pct for event in events] == [78.0, 57.0]
+
+
+def test_codex_turn_failed_rate_limit(registry):
+    line = json.dumps({"type": "turn.failed", "error": {"message": "You've hit your usage limit"}})
+    assert kinds(registry["codex"].parse_line(line, "openai")) == ["rate_limited", "result"]
+
+
+def test_opencode_stream(registry):
+    events = replay(registry["opencode"], "opencode_tool.jsonl")
+    assert events[0].kind == "session"
+    assert "tool_call" in kinds(events) and "tool_result" in kinds(events)
+    assert any(event.kind == "usage" and event.data["cost_usd"] for event in events)
+    assert registry["opencode"].provider_account("openrouter/z-ai/glm", None) == "openrouter"
+    assert registry["opencode"].provider_account("anthropic/claude", None) == "anthropic"
+
+
+def test_pi_stream_success_and_failure(registry):
+    ok = replay(registry["pi"], "pi_tool.jsonl")
+    assert ok[0].kind == "session"
+    assert "tool_call" in kinds(ok) and "tool_result" in kinds(ok)
+    assert ok[-1].kind == "result" and ok[-1].data["success"]
+    bad = replay(registry["pi"], "pi.jsonl")
+    results = [event for event in bad if event.kind == "result"]
+    assert results and not any(event.data["success"] for event in results)
+    assert "error" in kinds(bad)
+
+
+def test_pi_accounts_and_command(registry, tmp_path):
+    pi = registry["pi"]
+    assert pi.provider_account(None, "omlx") == "local"
+    assert pi.provider_account("x", None) == "openrouter"
+    argv = pi.build_command(spec(tmp_path, model="~z-ai/glm-flash-latest"))
+    assert argv[argv.index("--provider") + 1] == "openrouter"
+
+
+async def test_hermes_usage_report(registry, tmp_path):
+    hermes = registry["hermes"]
+    run = spec(tmp_path, artifacts_dir=tmp_path)
+    argv = hermes.build_command(run)
+    usage_path = Path(argv[argv.index("--usage-file") + 1])
+    usage_path.write_text((FIXTURES / "hermes_usage.json").read_text())
+    events = await hermes.after_run(run, "xai", None)
+    assert kinds(events) == ["session", "usage", "result"]
+    assert events[-1].data["success"]
+    assert hermes.parse_line("OK", "xai")[0].kind == "text"
+    assert hermes.provider_account(None, None) == "xai"
+
+
+async def test_hermes_missing_report_is_an_error(registry, tmp_path):
+    events = await registry["hermes"].after_run(spec(tmp_path, artifacts_dir=tmp_path), "xai", None)
+    assert kinds(events) == ["error"]
+
+
+def test_non_json_lines_are_kept_raw(registry):
+    for name in ("claude", "codex", "opencode", "pi"):
+        assert kinds(registry[name].parse_line("plain text", "a")) == ["raw"]
+        assert registry[name].parse_line("   ", "a") == []

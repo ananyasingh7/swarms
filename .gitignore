@@ -1,0 +1,12 @@
+# ABOUTME: Files that never belong in the repo (envs, builds, caches, secrets).
+.venv/
+__pycache__/
+*.egg-info/
+.coverage
+.pytest_cache/
+.ruff_cache/
+node_modules/
+web/.next/
+web/out/
+.env
+*.log

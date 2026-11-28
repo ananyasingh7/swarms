@@ -1,0 +1,152 @@
+# ABOUTME: The harness adapter contract: how to build a headless, full-permission command for
+# ABOUTME: one CLI and how to turn its stdout lines into normalized AgentEvents.
+from __future__ import annotations
+
+import json
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+# Text that means "you are out of quota" across providers. Matched case-insensitively on
+# error events only, never on ordinary assistant text, so an agent discussing rate
+# limiting does not trip it.
+RATE_LIMIT_PATTERN = re.compile(
+    r"rate[ _-]?limit|usage limit|quota|too many requests|\b429\b|limit reached|"
+    r"insufficient[_ ]credits|out of credits|try again (?:at|in|later)|"
+    # Prepaid plans (e.g. Grok Build) answer 402 when the usage balance runs out.
+    r"payment required|\b402\b|balance exhausted|usage balance|insufficient (?:balance|funds)",
+    re.IGNORECASE,
+)
+
+# Stricter, for stderr, where CLIs also log harmless lines that merely mention "quota".
+STDERR_LIMIT_PATTERN = re.compile(
+    r"\b(?:402|429)\b|payment required|balance exhausted|usage limit|too many requests|"
+    r"rate[ _-]?limit(?:ed| exceeded| reached)|out of credits|insufficient[_ ]credits",
+    re.IGNORECASE,
+)
+
+BALANCE_PATTERN = re.compile(
+    r"payment required|\b402\b|balance exhausted|usage balance|out of credits|"
+    r"insufficient (?:credits|balance|funds)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class QuotaSample:
+    account: str
+    window: str  # "five_hour", "seven_day", "credits", ...
+    used_pct: float | None
+    resets_at: datetime | None
+    status: str  # "allowed" | "warning" | "blocked"
+    source: str
+
+
+@dataclass
+class AgentEvent:
+    kind: str  # session|text|thinking|tool_call|tool_result|quota|rate_limited|error|result|raw
+    data: dict[str, Any] = field(default_factory=dict)
+    quota: QuotaSample | None = None
+
+    def payload(self) -> dict[str, Any]:
+        out = dict(self.data)
+        if self.quota:
+            q = self.quota
+            out["quota"] = {
+                "account": q.account,
+                "window": q.window,
+                "used_pct": q.used_pct,
+                "resets_at": q.resets_at.isoformat() if q.resets_at else None,
+                "status": q.status,
+            }
+        return out
+
+
+@dataclass(frozen=True)
+class RunSpec:
+    run_id: str
+    prompt: str
+    instructions: str  # role/system instructions
+    cwd: Path
+    model: str | None = None
+    provider: str | None = None
+    resume_session: str | None = None
+    artifacts_dir: Path | None = None  # per-run scratch dir for usage files
+
+
+def from_epoch(value: float | int | None) -> datetime | None:
+    """Reset times arrive as Unix seconds or milliseconds depending on the harness."""
+    if value is None:
+        return None
+    seconds = value / 1000 if value > 10_000_000_000 else value
+    return datetime.fromtimestamp(seconds, UTC)
+
+
+def try_json(line: str) -> dict[str, Any] | None:
+    line = line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(line)
+    except json.JSONDecodeError:
+        # Some CLIs splice events into each other mid-line; recover the first object.
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(line)
+        except json.JSONDecodeError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def clip(text: Any, limit: int = 4000) -> str:
+    text = text if isinstance(text, str) else json.dumps(text, default=str)
+    return text if len(text) <= limit else text[:limit] + f"… [{len(text) - limit} more chars]"
+
+
+def error_event(message: str, account: str) -> AgentEvent:
+    """Classify an error line; rate-limit errors become `rate_limited` events."""
+    if RATE_LIMIT_PATTERN.search(message):
+        # A spent prepaid balance does not reset on a timer, unlike a rate limit.
+        window = "balance" if BALANCE_PATTERN.search(message) else "unknown"
+        return AgentEvent(
+            "rate_limited",
+            {"message": clip(message, 1000)},
+            QuotaSample(account, window, 100.0, None, "blocked", "error_text"),
+        )
+    return AgentEvent("error", {"message": clip(message, 2000)})
+
+
+class HarnessAdapter(ABC):
+    name: str
+    supports_resume: bool = True
+    # True when the CLI takes instructions separately from the prompt.
+    supports_system_prompt: bool = False
+
+    @abstractmethod
+    def provider_account(self, model: str | None, provider: str | None) -> str:
+        """Which quota pool a run with this model draws from."""
+
+    @abstractmethod
+    def build_command(self, spec: RunSpec) -> list[str]:
+        """argv for a headless, auto-approving run."""
+
+    @abstractmethod
+    def parse_line(self, line: str, account: str) -> list[AgentEvent]:
+        """Normalize one stdout line."""
+
+    def env(self, spec: RunSpec, openrouter_key: str | None) -> dict[str, str]:
+        """Extra environment the harness needs (its own credentials only)."""
+        return {}
+
+    def compose_prompt(self, spec: RunSpec) -> str:
+        if self.supports_system_prompt or spec.resume_session or not spec.instructions:
+            return spec.prompt
+        return f"{spec.instructions}\n\n---\n\n{spec.prompt}"
+
+    async def after_run(
+        self, spec: RunSpec, account: str, session_id: str | None
+    ) -> list[AgentEvent]:
+        """Collect anything written outside stdout (usage files, session logs)."""
+        return []

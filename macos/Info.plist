@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ABOUTME: Bundle metadata for Swarm Agents.app; the usage strings let macOS ask on behalf of agents. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.swarm.control-plane</string>
+  <key>CFBundleName</key><string>Swarm Agents</string>
+  <key>CFBundleDisplayName</key><string>Swarm Agents</string>
+  <key>CFBundleExecutable</key><string>swarm</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Swarm agents automate apps on this Mac for their tasks.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Swarm agents read and write project files.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Swarm agents read and write project files.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Swarm agents read and write project files.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Swarm agents read and write project files.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Swarm agents read and write project files.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Swarm serves its dashboard and talks to local services.</string>
+  <key>NSCameraUsageDescription</key><string>Swarm agents may use the camera when a task needs it.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Swarm agents may use the microphone when a task needs it.</string>
+  <key>NSContactsUsageDescription</key><string>Swarm agents may read contacts when a task needs it.</string>
+  <key>NSCalendarsUsageDescription</key><string>Swarm agents may use calendars when a task needs it.</string>
+  <key>NSRemindersUsageDescription</key><string>Swarm agents may use reminders when a task needs it.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Swarm agents may use photos when a task needs it.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Swarm agents may use Bluetooth when a task needs it.</string>
+</dict>
+</plist>

@@ -1,0 +1,226 @@
+# ABOUTME: The per-project configuration schema (swarm.yaml): chief, team or roles, fallback
+# ABOUTME: chains, and policy. Validated with pydantic so bad config fails loudly at load time.
+from __future__ import annotations
+
+import re
+from enum import StrEnum
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+HARNESSES = ("claude", "codex", "opencode", "pi", "hermes", "grok", "agy", "fake")
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+class RoleKind(StrEnum):
+    CHIEF = "chief"
+    WORKER = "worker"
+    RESEARCHER = "researcher"
+    VERIFIER = "verifier"
+    CUSTOM = "custom"
+    # A team member: builds, researches, or reviews, whatever the chief assigns it.
+    MEMBER = "member"
+
+
+class MergeMode(StrEnum):
+    AUTO = "auto"
+    HUMAN_GATE = "human_gate"
+
+
+class Target(BaseModel):
+    """One harness + model choice. `provider` is only meaningful for pi/hermes/opencode."""
+
+    harness: str
+    model: str | None = None
+    provider: str | None = None
+
+    @field_validator("harness")
+    @classmethod
+    def _known_harness(cls, value: str) -> str:
+        if value not in HARNESSES:
+            raise ValueError(f"unknown harness {value!r}; expected one of {HARNESSES}")
+        return value
+
+    @classmethod
+    def parse(cls, value: str | dict | Target) -> Target:
+        """Accept `harness`, `harness:model`, or `harness:provider/model` strings."""
+        if isinstance(value, Target):
+            return value
+        if isinstance(value, dict):
+            return cls.model_validate(value)
+        harness, _, model = value.partition(":")
+        return cls(harness=harness.strip(), model=model.strip() or None)
+
+    def label(self) -> str:
+        return f"{self.harness}:{self.model}" if self.model else self.harness
+
+
+def _parse_targets(values: list) -> list[Target]:
+    return [Target.parse(value) for value in values]
+
+
+class RoleSpec(Target):
+    name: str
+    kind: RoleKind = RoleKind.WORKER
+    count: int = Field(default=1, ge=1, le=64)
+    instructions: str = ""
+    fallback: list[Target] = []
+    # cheap | standard | strong | frontier; defaults to the catalog's ranking of the model.
+    tier: str | None = None
+
+    @field_validator("tier")
+    @classmethod
+    def _tier(cls, value: str | None) -> str | None:
+        from swarm.catalog import TIERS
+
+        if value is not None and value not in TIERS:
+            raise ValueError(f"tier {value!r} must be one of {TIERS}")
+        return value
+
+    @model_validator(mode="after")
+    def _default_tier(self) -> RoleSpec:
+        if self.tier is None:
+            from swarm.catalog import default_tier
+
+            self.tier = default_tier(self)
+        return self
+
+    @field_validator("name")
+    @classmethod
+    def _slug(cls, value: str) -> str:
+        if not _SLUG.match(value):
+            raise ValueError(f"role name {value!r} must be a lowercase slug")
+        return value
+
+    @field_validator("fallback", mode="before")
+    @classmethod
+    def _fallback(cls, value: list) -> list[Target]:
+        return _parse_targets(value or [])
+
+
+def member_name(target: Target) -> str:
+    """A readable slug for a team member: claude-sonnet, opencode-glm-5-3-flash, codex."""
+    tail = (target.model or "").split("/")[-1].lstrip("~")
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{target.harness}-{tail}".lower()).strip("-")
+    return slug[:36].rstrip("-") or target.harness
+
+
+def _team_to_roles(team: list) -> list[dict]:
+    roles: list[dict] = []
+    used: set[str] = set()
+    for entry in team:
+        data = dict(entry) if isinstance(entry, dict) else Target.parse(entry).model_dump()
+        target = Target.parse(
+            {k: data.get(k) for k in ("harness", "model", "provider") if data.get(k) is not None}
+        )
+        name = data.get("name") or member_name(target)
+        base, suffix = name, 2
+        while name in used:
+            name, suffix = f"{base}-{suffix}", suffix + 1
+        used.add(name)
+        roles.append({**data, "name": name, "kind": RoleKind.MEMBER})
+    return roles
+
+
+class ChiefSpec(Target):
+    instructions: str = ""
+    fallback: list[Target] = []
+    # How often the chief wakes with nothing new, to re-plan and check on stragglers.
+    heartbeat_minutes: float = Field(default=10, gt=0)
+    # Turns before the chief starts a fresh session (its history is re-read every turn).
+    max_session_turns: int = Field(default=6, ge=1, le=100)
+    # Routine progress (merges, approvals) is batched: at most one chief turn per this many
+    # minutes for it while work is still flowing. Messages and failures wake the chief at once.
+    routine_wake_minutes: float = Field(default=5, ge=0)
+
+    @field_validator("fallback", mode="before")
+    @classmethod
+    def _fallback(cls, value: list) -> list[Target]:
+        return _parse_targets(value or [])
+
+
+class Policy(BaseModel):
+    quota_threshold_pct: float = Field(default=90, gt=0, le=100)
+    # Blocked by a rate limit that resets sooner than this: wait instead of switching.
+    wait_if_reset_within_minutes: float = Field(default=5, ge=0)
+    stall_minutes: float = Field(default=15, gt=0)
+    max_concurrent: int = Field(default=6, ge=1, le=64)
+    max_attempts_per_task: int = Field(default=6, ge=1)
+    max_turns_per_task: int = Field(default=12, ge=1)
+    # A reviewer that ends this many turns without `swarmctl verdict` is replaced.
+    max_review_turns: int = Field(default=3, ge=1)
+    run_timeout_minutes: float = Field(default=60, gt=0)
+    daily_budget_usd: dict[str, float] = {}
+    merge: MergeMode = MergeMode.AUTO
+    checks: list[str] = []
+
+
+class ProjectSpec(BaseModel):
+    project: str
+    repo: Path
+    goal: str
+    base_branch: str = "main"
+    chief: ChiefSpec
+    roles: list[RoleSpec] = []
+    # Used when a role has no fallback list of its own, before automatic selection.
+    default_fallback: list[Target] = []
+    policy: Policy = Policy()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _expand_team(cls, data):
+        """`team:` is the simple form: a pool of models the chief assigns work to."""
+        if isinstance(data, dict) and data.get("team"):
+            data = dict(data)
+            data["roles"] = [*(data.get("roles") or []), *_team_to_roles(data.pop("team"))]
+        return data
+
+    @property
+    def uses_team(self) -> bool:
+        return any(role.kind == RoleKind.MEMBER for role in self.roles)
+
+    @property
+    def has_verifier(self) -> bool:
+        return any(role.kind == RoleKind.VERIFIER for role in self.roles)
+
+    @field_validator("project")
+    @classmethod
+    def _slug(cls, value: str) -> str:
+        if not _SLUG.match(value):
+            raise ValueError(f"project {value!r} must be a lowercase slug")
+        return value
+
+    @field_validator("repo", mode="before")
+    @classmethod
+    def _expand(cls, value: str | Path) -> Path:
+        return Path(value).expanduser()
+
+    @field_validator("chief", mode="before")
+    @classmethod
+    def _chief_shorthand(cls, value):
+        return Target.parse(value).model_dump() if isinstance(value, str) else value
+
+    @field_validator("default_fallback", mode="before")
+    @classmethod
+    def _fallback(cls, value: list) -> list[Target]:
+        return _parse_targets(value or [])
+
+    @model_validator(mode="after")
+    def _unique_roles(self) -> ProjectSpec:
+        names = [role.name for role in self.roles]
+        if len(names) != len(set(names)):
+            raise ValueError("role names must be unique")
+        if "chief" in names:
+            raise ValueError("'chief' is reserved for the chief role")
+        return self
+
+    def role(self, name: str) -> RoleSpec | None:
+        return next((role for role in self.roles if role.name == name), None)
+
+    @classmethod
+    def from_yaml(cls, text: str) -> ProjectSpec:
+        data = yaml.safe_load(text)
+        if not isinstance(data, dict):
+            raise ValueError("swarm.yaml must be a mapping")
+        return cls.model_validate(data)
