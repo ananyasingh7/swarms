@@ -21,6 +21,7 @@ from swarm.config import Settings
 from swarm.dispatcher import Dispatcher
 from swarm.events import EventBus
 from swarm.quota import QuotaMonitor
+from swarm.quota_gate import QuotaGate
 from swarm.runner import Runner
 from swarm.store.db import Store
 
@@ -72,6 +73,7 @@ async def build_services(settings: Settings) -> tuple[Services, list]:
         settings.worktrees_dir,
         settings.dispatch_interval_seconds,
     )
+    dispatcher.gate = QuotaGate(store, quota, bus, adapters, settings.data_dir / "probes")
     return Services(store, bus, quota, dispatcher), [runner]
 
 
@@ -98,6 +100,7 @@ def create_app(settings: Settings | None = None):
             asyncio.create_task(_poll_quota(svc.quota, settings.quota_poll_seconds)),
             asyncio.create_task(refresh_grok_models()),
             asyncio.create_task(refresh_agy_models()),
+            asyncio.create_task(svc.dispatcher.gate.loop()),
         ]
         logger.info("Swarm control plane up (pid %s)", os.getpid())
         try:

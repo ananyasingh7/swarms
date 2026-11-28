@@ -114,6 +114,9 @@ async def test_exhausted_balance_on_stderr_fails_over_at_once(swarm):
     assert first["account"] == "acct-a" and first["status"] == "rate_limited"
     [hold] = await swarm.store.active_holds()
     assert hold["account"] == "acct-a" and "balance exhausted" in hold["reason"]
+    # the quota-blocked run did not use up one of the task's turns
+    task = await swarm.store.get_task(first["task_id"])
+    assert task["turns"] <= 1
     assert hold["until_at"] - datetime.now(UTC) > timedelta(hours=5)
 
 

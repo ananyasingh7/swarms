@@ -110,6 +110,8 @@ class Dispatcher:
         self._quick_failures: dict[str, int] = {}
         self._notices: dict[str, str] = {}  # dedupe repeated waiting/exhausted events
         self._chief_turns: dict[str, int] = {}  # chief id -> turns in its current session
+        # Set by main: pauses all new work while Claude, Codex, and Antigravity are out.
+        self.gate = None
         runner.on_finish = self.on_run_finished
 
     # -- loop -------------------------------------------------------------------------
@@ -129,10 +131,11 @@ class Dispatcher:
 
     async def tick(self) -> None:
         async with self.lock:
+            paused = bool(self.gate) and await self.gate.check()
             for project in await self.store.list_projects():
                 if project["status"] == "running":
                     try:
-                        await self._tick_project(project)
+                        await self._tick_project(project, paused)
                     except Exception:
                         logger.exception("Tick failed for project %s", project["id"])
                         await self.bus.emit(
@@ -164,7 +167,10 @@ class Dispatcher:
                         await self._save_interrupted_work(
                             run, task, "killed", "control plane restart", []
                         )
-                        await self.store.update_task(task["id"], status="ready")
+                        # orphaned by a restart: not a real turn of work
+                        await self.store.update_task(
+                            task["id"], status="ready", turns=max(0, task["turns"] - 1)
+                        )
                 await self.bus.emit(
                     "run_finished",
                     {"status": "killed", "reason": "orphaned by restart"},
@@ -274,7 +280,7 @@ class Dispatcher:
 
     # -- the tick ---------------------------------------------------------------------
 
-    async def _tick_project(self, project: dict) -> None:
+    async def _tick_project(self, project: dict, paused: bool = False) -> None:
         spec = spec_of(project)
         policy = spec.policy
         now = datetime.now(UTC)
@@ -286,6 +292,8 @@ class Dispatcher:
                     run["id"], f"stalled: no output for {idle_for.total_seconds() / 60:.0f} min"
                 )
         await self._merge_ready(project, spec)
+        if paused:
+            return  # quota pause: finish merges, start nothing new (see quota_gate)
         await self._maybe_wake_chief(project, spec, now)
         active = await self.store.active_runs(project["id"])
         busy_agents = {run["agent_id"] for run in active}
@@ -593,7 +601,9 @@ class Dispatcher:
         if task["turns"] >= policy.max_turns_per_task:
             await self._fail_task(project, task, f"gave up after {task['turns']} turns")
             return False
-        continuing_task = task["assignee"] == agent["id"] and task["turns"] > 0
+        # Worked on before (attempts count every start; refunded turns do not).
+        worked_before = task["turns"] > 0 or task["attempts"] > 0
+        continuing_task = task["assignee"] == agent["id"] and worked_before
         target = await self.resolve_target(project, spec, agent, between_tasks=not continuing_task)
         if target is None:
             return False
@@ -626,7 +636,7 @@ class Dispatcher:
                 prompt += "\n\n" + "\n".join(f"Message: {m['body']}" for m in messages)
         else:
             handoff = None
-            if resume is None and task["turns"] > 0:
+            if resume is None and worked_before:
                 handoff = await self._handoff_briefing(task, path, spec.base_branch)
             dependencies = [
                 dep for dep in [await self.store.get_task(d) for d in task["depends_on"]] if dep
@@ -851,7 +861,13 @@ class Dispatcher:
             await self._save_interrupted_work(
                 run, task, outcome.status, outcome.reason, outcome.texts
             )
-        await self.store.update_task(task["id"], status="ready")
+        # A run cut short by a quota limit or a restart did no real turn of work; don't let
+        # those use up the task's turn limit (a long outage would otherwise fail tasks).
+        not_a_turn = outcome.status == "rate_limited" or outcome.reason.startswith(
+            "control plane shutting down"
+        )
+        turns = max(0, task["turns"] - 1) if not_a_turn else task["turns"]
+        await self.store.update_task(task["id"], status="ready", turns=turns)
         await self.bus.emit(
             "task_requeued",
             {"reason": f"run {outcome.status}: {outcome.reason}"},

@@ -108,7 +108,7 @@ export function QuotaPage() {
 }
 
 const LOG_FILTERS = {
-  lifecycle: new Set(['run_started', 'run_finished', 'handoff', 'task_created', 'task_assigned', 'task_review', 'task_done', 'task_failed', 'task_requeued', 'verdict', 'merged', 'merge_failed', 'needs_approval', 'waiting', 'all_exhausted', 'account_held', 'project_started', 'project_done', 'goal_changed']),
+  lifecycle: new Set(['run_started', 'run_finished', 'handoff', 'task_created', 'task_assigned', 'task_review', 'task_done', 'task_failed', 'task_requeued', 'verdict', 'merged', 'merge_failed', 'needs_approval', 'waiting', 'all_exhausted', 'account_held', 'project_started', 'project_done', 'goal_changed', 'quota_paused', 'quota_resumed', 'quota_probe']),
   agents: new Set(['text', 'tool_call', 'tool_result', 'thinking', 'checkpoint', 'message']),
   problems: new Set(['error', 'rate_limited', 'stderr', 'merge_failed', 'task_failed', 'all_exhausted', 'account_held']),
   everything: null,

@@ -102,6 +102,9 @@ export function describeEvent(event) {
     case 'needs_approval': return ['gate', clip(p.reason || p.summary), 'market-neutral']
     case 'human_request': return ['human', clip(p.body), 'market-violet']
     case 'account_held': return ['hold', `${p.account}: ${clip(p.reason)}`, 'market-down']
+    case 'quota_paused': return ['paused', 'Claude, Codex and Antigravity are all at their 5-hour limits: no new work until all three reset', 'market-down']
+    case 'quota_resumed': return ['resumed', `all three are back after ${p.paused_minutes} min; work resumes`, 'market-up']
+    case 'quota_probe': return ['probe', `${p.account}: ${p.detail}`, p.ok ? 'market-up' : 'market-dim']
     default: return [event.kind.replace(/_/g, ' '), clip(JSON.stringify(p), 200), 'market-dim']
   }
 }

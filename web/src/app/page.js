@@ -66,7 +66,13 @@ function AgentsList({ board, route, loading }) {
   )
 }
 
+const PAUSE_NAMES = { anthropic: 'Claude', openai: 'Codex', 'antigravity-gemini': 'Antigravity' }
+
 function QuotaStatus({ quota }) {
+  if (quota?.paused) {
+    const waiting = Object.entries(quota.paused.back || {}).filter(([, ok]) => !ok).map(([a]) => PAUSE_NAMES[a] || a)
+    return <span className="item right down" title="New work starts again once all three 5-hour windows reset; each is checked every 2 minutes">⏸ Quota pause: waiting for {waiting.join(', ') || 'Claude, Codex, Antigravity'} to reset</span>
+  }
   const remaining = quota?.remaining || {}
   const parts = []
   for (const [account, name] of [['anthropic', 'Claude'], ['openai', 'Codex'], ['xai', 'Grok']]) {

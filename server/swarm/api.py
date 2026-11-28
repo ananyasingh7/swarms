@@ -328,8 +328,16 @@ async def _quota_view(svc: Services, project_id: str | None = None) -> dict:
             "resets_at": state.resets_at.isoformat() if state.resets_at else None,
             "spent_today": await svc.store.cost_today(account),
         }
+    gate = svc.dispatcher.gate
+    paused = None
+    if gate is not None and gate.state.closed:
+        paused = {
+            "since": gate.state.since.isoformat() if gate.state.since else None,
+            "back": {account: bool(ok) for account, ok in gate.state.available.items()},
+        }
     return {
         "accounts": health,
+        "paused": paused,
         "remaining": remaining_view(windows, accounts, datetime.now(UTC)),
         "windows": _clean(windows),
         "holds": _clean(holds),
