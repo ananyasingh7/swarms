@@ -76,3 +76,20 @@ async def test_run_is_busy_sees_a_detached_cpu_burner(tmp_path):
         assert not await procs.run_is_busy(None, tmp_path / "elsewhere")
     finally:
         os.kill(burner.pid, 9)
+
+
+async def test_reap_spares_runs_still_in_progress(tmp_path):
+    folder = tmp_path / "t_merged"
+    folder.mkdir()
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    reviewer = subprocess.Popen(sleeper, cwd=folder, start_new_session=True)  # noqa: ASYNC220
+    leftover = subprocess.Popen(sleeper, cwd=folder, start_new_session=True)  # noqa: ASYNC220
+    try:
+        stopped = await procs.reap([folder], grace_seconds=0.2, spare_runs=[reviewer.pid])
+        await asyncio.sleep(0.2)
+        assert leftover.pid in stopped and leftover.poll() is not None
+        assert reviewer.pid not in stopped and reviewer.poll() is None
+    finally:
+        for process in (reviewer, leftover):
+            if process.poll() is None:
+                os.kill(process.pid, 9)

@@ -49,16 +49,35 @@ def left_behind(
     return sorted(found - spare)
 
 
-async def reap(folders: list[Path], grace_seconds: float = 3.0) -> list[int]:
+def descendants(tree: dict[int, tuple[int, float, str]], roots: list[int]) -> set[int]:
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _, _) in tree.items():
+        children.setdefault(ppid, []).append(pid)
+    found: set[int] = set()
+    stack = [pid for pid in roots if pid]
+    while stack:
+        pid = stack.pop()
+        if pid not in found:
+            found.add(pid)
+            stack.extend(children.get(pid, []))
+    return found
+
+
+async def reap(
+    folders: list[Path], grace_seconds: float = 3.0, spare_runs: list[int] | None = None
+) -> list[int]:
     """Stop everything running under these folders: SIGTERM, then SIGKILL after a grace period.
-    Returns the pids that were signalled."""
+    Processes of runs still in progress (spare_runs: their pids) and their children are left
+    alone: a reviewer works inside the folder of the work it reviews. Returns signalled pids."""
     roots = [str(folder.resolve()) for folder in folders if folder]
     if not roots:
         return []
-    _, ps_out = await run(["ps", "-axo", "pid=,command="], Path.home(), 15.0)
+    _, ps_out = await run(["ps", "-axo", "pid=,ppid=,%cpu=,command="], Path.home(), 15.0)
     _, lsof_out = await run(["lsof", "-d", "cwd", "-Fpn"], Path.home(), 30.0)
-    spare = {os.getpid(), os.getppid()}
-    pids = left_behind(parse_ps(ps_out), parse_lsof_cwd(lsof_out), roots, spare)
+    tree = parse_ps_tree(ps_out)
+    spare = {os.getpid(), os.getppid()} | descendants(tree, spare_runs or [])
+    commands = {pid: row[2] for pid, row in tree.items()}
+    pids = left_behind(commands, parse_lsof_cwd(lsof_out), roots, spare)
     for pid in pids:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, signal.SIGTERM)
@@ -95,17 +114,7 @@ def busy_cpu(
 ) -> float:
     """CPU (percent) used by a run's descendants plus anything working in its task folder
     (detached benchmarks and servers re-parent to launchd, so the folder finds them)."""
-    children: dict[int, list[int]] = {}
-    for pid, (ppid, _, _) in tree.items():
-        children.setdefault(ppid, []).append(pid)
-    found: set[int] = set()
-    stack = [pid for pid in root_pids if pid]
-    while stack:
-        pid = stack.pop()
-        if pid in found:
-            continue
-        found.add(pid)
-        stack.extend(children.get(pid, []))
+    found = descendants(tree, root_pids)
     commands = {pid: row[2] for pid, row in tree.items()}
     found |= set(left_behind(commands, cwds, folders, set())) if folders else set()
     return sum(tree[pid][1] for pid in found if pid in tree)

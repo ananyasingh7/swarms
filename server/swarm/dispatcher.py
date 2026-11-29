@@ -348,7 +348,8 @@ class Dispatcher:
     async def _reap(self, project_id: str, folders: list[Path], why: str) -> None:
         """Stop processes agents left running under these folders (detached servers,
         benchmarks); they escape the run's process group and would otherwise run forever."""
-        pids = await procs.reap(folders)
+        live = [run["pid"] for run in await self.store.active_runs(project_id) if run["pid"]]
+        pids = await procs.reap(folders, spare_runs=live)
         if pids:
             await self.bus.emit(
                 "processes_stopped", {"count": len(pids), "reason": why}, project_id=project_id
