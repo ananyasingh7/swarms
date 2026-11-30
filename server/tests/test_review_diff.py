@@ -118,7 +118,7 @@ def test_review_prompt_embeds_capped_diff_and_full_stat_with_full_diff_only_when
     text = review_text("+return a + b", progress="Diff stat:\n src/every/path.py | 2 ++")
     assert "src/every/path.py" in text
     assert "+return a + b" in text
-    assert "Run `git diff main...HEAD` only if it says truncated" in text
+    assert "run `git diff main...HEAD -- <file>` for the cut part of a file" in text
     assert "Build and test, then record your verdict." in text
     assert 'swarmctl verdict approve --notes "..."' in text
 
@@ -126,6 +126,50 @@ def test_review_prompt_embeds_capped_diff_and_full_stat_with_full_diff_only_when
 def test_review_prompt_keeps_the_marker_from_the_excerpt():
     text = review_text("+a\n[diff truncated: 600 more lines not shown]")
     assert "[diff truncated: 600 more lines not shown]" in text
+
+
+def test_small_diff_passes_through_the_prompt_unchanged():
+    diff = "diff --git a/x b/x\n+one\n+two"
+    assert prompts.cap_diff(diff, prompts.REVIEW_DIFF_PROMPT_CHARS, "main") == diff
+    assert prompts.REVIEW_DIFF_PROMPT_CHARS == 6000
+    assert "prompt cut" not in review_text(diff)
+
+
+def test_large_diff_is_cut_at_a_whole_line_under_the_cap_with_a_pointer():
+    lines = [f"+line {i:05d} " + "x" * 80 for i in range(2000)]
+    diff = "\n".join(lines)
+    text = review_text(diff)
+    kept = prompts.cap_diff(diff, 6000, "main")
+    body, note = kept.rsplit("\n", 1)
+    assert len(body) <= 6000
+    assert body.splitlines() == lines[: len(body.splitlines())]  # whole lines only
+    assert note.startswith("[prompt cut at 6000 characters: ")
+    assert note.endswith(
+        "more not shown. Run `git diff main...HEAD -- <file>` for the rest of a file.]"
+    )
+    assert "+line 00000" in text
+    assert "+line 01999" not in text
+    assert len(text) < len(review_text("")) + 6000 + len(note) + 10
+
+
+def test_cut_diff_keeps_the_excerpt_marker_last():
+    lines = "".join("+" + "y" * 99 + "\n" for _ in range(200))
+    diff = lines + "[diff truncated: 900 more lines not shown]"
+    kept = prompts.cap_diff(diff, 6000, "main")
+    assert kept.splitlines()[-1] == "[diff truncated: 900 more lines not shown]"
+    assert "[prompt cut at 6000 characters" in kept
+    assert len(kept.splitlines()[0]) == 100
+
+
+def test_diff_chars_is_configurable_per_prompt():
+    diff = "\n".join("+" + "z" * 99 for _ in range(40))  # about 4 KB: under the default cap
+    original = {"id": "t_0000beef", "title": "T", "description": "D", "summary": "ok"}
+    kwargs = {"agent_id": "verify-1", "goal": "g"}
+    default = prompts.review_prompt(original, "main", "b", "p", diff, **kwargs)
+    tight = prompts.review_prompt(original, "main", "b", "p", diff, diff_chars=500, **kwargs)
+    assert "prompt cut" not in default
+    assert "[prompt cut at 500 characters" in tight
+    assert len(tight) < len(default)
 
 
 def test_reviews_get_two_turns_by_default():

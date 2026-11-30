@@ -17,6 +17,9 @@ CHECKPOINT_CHARS = 4000
 # so a long task summary does not repeat in every tick.
 CHIEF_SEED_CHARS = 1000
 NEWS_CHARS = 300
+# A verifier reads the stat for every file and this much diff; `git diff <base>...HEAD -- <file>`
+# gives the rest. Verify prompts used to embed up to 40 KB of diff each.
+REVIEW_DIFF_PROMPT_CHARS = 6000
 
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
@@ -314,6 +317,28 @@ def handoff_briefing(
     return "\n".join(lines) + "\n"
 
 
+def cap_diff(diff: str, limit: int, base: str) -> str:
+    """At most `limit` characters of a diff, cut at a whole line. A trailing excerpt marker
+    (`[diff truncated: ...]`) is kept, and a note says how to read the rest file by file."""
+    if len(diff) <= limit:
+        return diff
+    body, _, last = diff.rpartition("\n")
+    marker = ""
+    if last.startswith("[diff truncated:"):
+        marker = last
+    else:
+        body = diff
+    if len(body) <= limit:
+        return diff
+    cut = body.rfind("\n", 0, limit + 1)
+    kept = body[:cut] if cut > 0 else body[:limit]
+    note = (
+        f"[prompt cut at {limit} characters: {len(body) - len(kept)} more not shown. "
+        f"Run `git diff {base}...HEAD -- <file>` for the rest of a file.]"
+    )
+    return "\n".join(part for part in (kept, note, marker) if part)
+
+
 def review_prompt(
     original: dict,
     base: str,
@@ -323,7 +348,9 @@ def review_prompt(
     *,
     agent_id: str,
     goal: str,
+    diff_chars: int = REVIEW_DIFF_PROMPT_CHARS,
 ) -> str:
+    diff = cap_diff(diff, diff_chars, base)
     return (
         f"You are {agent_id}. Project goal: {goal}\n\n"
         f"Review task {original['id']}: {original['title']}\n\n"
@@ -331,8 +358,8 @@ def review_prompt(
         f"Author's summary:\n{original.get('summary') or '(none)'}\n\n"
         f"Branch {branch} vs {base}:\n{git_progress}\n\n"
         f"Diff against {base} (capped; the stat above lists every file):\n{diff}\n\n"
-        f"Read the diff. Run `git diff {base}...HEAD` only if it says truncated and you need "
-        "the cut part. Build and test, then record your verdict. "
+        f"Read the diff. If it says it was cut, run `git diff {base}...HEAD -- <file>` for the "
+        "cut part of a file. Build and test, then record your verdict. "
         "Writing it in your reply is not enough: the swarm only sees it when you run "
         '`swarmctl verdict approve --notes "..."` or `swarmctl verdict reject --notes "..."`.'
     )
