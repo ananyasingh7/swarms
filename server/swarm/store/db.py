@@ -11,7 +11,7 @@ from typing import Any
 
 import asyncpg
 
-from swarm.adapters.base import QuotaSample
+from swarm.adapters.base import QuotaSample, RunUsage
 
 
 def new_id(prefix: str) -> str:
@@ -56,7 +56,17 @@ _TASK_FIELDS = frozenset(
     }
 )
 _RUN_FIELDS = frozenset(
-    {"status", "session_id", "pid", "argv", "exit_code", "exit_reason", "cost_usd", "ended_at"}
+    {
+        "status",
+        "session_id",
+        "pid",
+        "argv",
+        "exit_code",
+        "exit_reason",
+        "cost_usd",
+        "ended_at",
+        "first_output_at",
+    }
 )
 
 
@@ -338,6 +348,31 @@ class Store:
             "UPDATE runs SET last_event_at=now(), cost_usd=cost_usd+$2 WHERE id=$1",
             run_id,
             cost_delta,
+        )
+
+    async def record_run_usage(self, run_id: str, usage: RunUsage) -> None:
+        """One usage row per run; a second write for the same run replaces the first."""
+        await self.pool.execute(
+            "INSERT INTO run_usage (run_id, input_tokens, output_tokens, cache_read_tokens, "
+            "cache_write_tokens, reasoning_tokens, api_calls, api_ms, cost_usd, cost_source, "
+            "usage_source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) "
+            "ON CONFLICT (run_id) DO UPDATE SET input_tokens=EXCLUDED.input_tokens, "
+            "output_tokens=EXCLUDED.output_tokens, cache_read_tokens=EXCLUDED.cache_read_tokens, "
+            "cache_write_tokens=EXCLUDED.cache_write_tokens, "
+            "reasoning_tokens=EXCLUDED.reasoning_tokens, api_calls=EXCLUDED.api_calls, "
+            "api_ms=EXCLUDED.api_ms, cost_usd=EXCLUDED.cost_usd, "
+            "cost_source=EXCLUDED.cost_source, usage_source=EXCLUDED.usage_source",
+            run_id,
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens,
+            usage.reasoning_tokens,
+            usage.api_calls,
+            usage.api_ms,
+            usage.cost_usd,
+            usage.cost_source,
+            usage.source,
         )
 
     async def get_run(self, run_id: str) -> dict | None:

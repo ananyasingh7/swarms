@@ -29,8 +29,14 @@ class GrokAdapter(ClaudeAdapter):
             "bypassPermissions",
             "--always-approve",
         ]
+        if spec.isolate:
+            argv += ["--no-memory", "--no-subagents"]
+            if not spec.web_search:
+                argv.append("--disable-web-search")
         if spec.model:
             argv += ["-m", spec.model]
+        if spec.effort:
+            argv += ["--reasoning-effort", spec.effort]
         if spec.resume_session:
             argv += ["--resume", spec.resume_session]
         if spec.instructions:

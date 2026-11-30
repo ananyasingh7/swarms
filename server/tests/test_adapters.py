@@ -235,3 +235,219 @@ def test_limit_errors_carry_their_reset_time():
     assert reset_from_text("usage limit reached", now) is None
     event = error_event(agy, "antigravity-gemini")
     assert event.kind == "rate_limited" and event.quota.resets_at is not None
+
+
+def only_usage(events):
+    [usage] = [event.usage for event in events if event.usage is not None]
+    return usage
+
+
+def test_claude_result_usage_is_normalized(registry):
+    usage = only_usage(replay(registry["claude"], "claude.jsonl"))
+    assert usage.source == "claude.result"
+    assert (usage.input_tokens, usage.output_tokens) == (2, 4)
+    assert (usage.cache_read_tokens, usage.cache_write_tokens) == (9328, 19834)
+    assert (usage.api_calls, usage.api_ms) == (1, 2539)
+    assert usage.cost_usd == pytest.approx(0.1606256) and usage.cost_source == "reported"
+
+
+def test_codex_turn_usage_takes_cache_out_of_input(registry):
+    usage = only_usage(replay(registry["codex"], "codex.jsonl"))
+    # Codex's input_tokens includes the cached part, so uncached input is 22120 - 15232.
+    assert usage.source == "codex.turn"
+    assert (usage.input_tokens, usage.cache_read_tokens) == (6888, 15232)
+    assert (usage.output_tokens, usage.cache_write_tokens) == (5, 0)
+    assert usage.cost_usd is None and usage.cost_source == "unknown"
+
+
+def test_grok_inherits_claude_usage(registry):
+    usage = only_usage(replay(registry["grok"], "grok_messages.jsonl"))
+    assert usage.source == "grok.result" and usage.cost_source == "reported"
+    assert usage.cache_read_tokens == 46080 and usage.api_ms == 2762
+
+
+def test_opencode_and_pi_usage_is_per_model_call(registry):
+    steps = [e.usage for e in replay(registry["opencode"], "opencode_tool.jsonl") if e.usage]
+    assert len(steps) == 2 and all(step.api_calls == 1 for step in steps)
+    assert sum(step.cache_read_tokens for step in steps) == 16384
+    messages = [e.usage for e in replay(registry["pi"], "pi_tool.jsonl") if e.usage]
+    assert len(messages) == 2 and messages[0].input_tokens == 7507
+    # Errored messages that never reached a model carry no tokens, so they are no call.
+    errored = [e.usage for e in replay(registry["pi"], "pi.jsonl") if e.usage]
+    assert errored and all(usage.api_calls == 0 for usage in errored)
+
+
+async def test_hermes_usage_report_is_normalized(registry, tmp_path):
+    hermes = registry["hermes"]
+    run = spec(tmp_path, artifacts_dir=tmp_path)
+    argv = hermes.build_command(run)
+    usage_path = Path(argv[argv.index("--usage-file") + 1])
+    usage_path.write_text((FIXTURES / "hermes_usage.json").read_text())
+    usage = only_usage(await hermes.after_run(run, "xai", None))
+    # input_tokens (41214) includes the 20992 cache reads, so 20222 is uncached.
+    assert usage.source == "hermes.file" and usage.input_tokens == 20222
+    assert (usage.cache_read_tokens, usage.output_tokens, usage.reasoning_tokens) == (20992, 65, 42)
+    assert (usage.api_calls, usage.cost_usd, usage.cost_source) == (2, None, "unknown")
+
+
+def test_run_usage_sums_and_keeps_unknown_cost_unknown(registry):
+    from swarm.adapters.base import RunUsage
+
+    reported = RunUsage("claude.result", input_tokens=2, cost_usd=0.5, cost_source="reported")
+    unknown = RunUsage("codex.turn", input_tokens=3)
+    total = reported + unknown
+    assert (total.input_tokens, total.cost_usd, total.cost_source) == (5, 0.5, "reported")
+    assert total.source == "claude.result+codex.turn"
+    assert (unknown + unknown).cost_usd is None
+
+
+ISOLATION_FLAGS = {
+    "claude": ["--strict-mcp-config", "--disable-slash-commands"],
+    "grok": ["--no-memory", "--no-subagents", "--disable-web-search"],
+    "codex": ["--ignore-user-config"],
+    "pi": ["--no-mcp", "--no-extensions", "--no-skills"],
+    "hermes": ["-t"],
+    "agy": ["--disable-slash-commands"],
+}
+
+
+@pytest.mark.parametrize("harness", sorted(ISOLATION_FLAGS))
+def test_isolation_flags_are_on_by_default_and_can_be_turned_off(registry, tmp_path, harness):
+    adapter = registry[harness]
+    for resume in (None, "sess-1"):
+        argv = adapter.build_command(spec(tmp_path, resume_session=resume, model="m"))
+        assert set(ISOLATION_FLAGS[harness]) <= set(argv)
+        plain = adapter.build_command(
+            spec(tmp_path, resume_session=resume, model="m", isolate=False)
+        )
+        assert not set(ISOLATION_FLAGS[harness]) & set(plain)
+        assert FULL_AUTO_FLAGS[harness] in plain
+
+
+def test_claude_isolation_blocks_subagents_but_not_oauth(registry, tmp_path):
+    argv = registry["claude"].build_command(spec(tmp_path))
+    assert argv[argv.index("--disallowedTools") + 1] == "Agent,Task"
+    assert "--exclude-dynamic-system-prompt-sections" in argv
+    assert "--bare" not in argv  # --bare refuses subscription OAuth
+    assert argv[2] == "do it"
+
+
+def test_researchers_keep_web_search(registry, tmp_path):
+    grok = registry["grok"].build_command(spec(tmp_path, web_search=True))
+    assert "--no-memory" in grok and "--disable-web-search" not in grok
+    hermes = registry["hermes"].build_command(spec(tmp_path, web_search=True))
+    assert "web" in hermes[hermes.index("-t") + 1].split(",")
+    worker = registry["hermes"].build_command(spec(tmp_path))
+    assert "web" not in worker[worker.index("-t") + 1].split(",")
+    codex = registry["codex"].build_command(spec(tmp_path, web_search=True))
+    assert 'web_search="live"' in codex
+
+
+def test_codex_isolation_keeps_the_users_model_defaults(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    (tmp_path / "config.toml").write_text(
+        'model = "gpt-x"\nmodel_reasoning_effort = "medium"\nhooks = true\n'
+        "[mcp_servers.aws]\ncommand = 'x'\n"
+    )
+    adapter = CodexAdapter(tmp_path / "sessions")
+    argv = adapter.build_command(spec(tmp_path))
+    assert argv[argv.index("--ignore-user-config") :][:5] == [
+        "--ignore-user-config",
+        "-c",
+        'model="gpt-x"',
+        "-c",
+        'model_reasoning_effort="medium"',
+    ]
+    assert "hooks=true" not in argv and argv[-1] == "be good\n\n---\n\ndo it"
+    # An explicit role model wins over the user's default.
+    explicit = adapter.build_command(spec(tmp_path, model="gpt-y"))
+    assert 'model="gpt-x"' not in explicit and explicit[explicit.index("-m") + 1] == "gpt-y"
+    resumed = adapter.build_command(spec(tmp_path, resume_session="t1"))
+    assert resumed[:4] == ["codex", "exec", "resume", "t1"] and "--ignore-user-config" in resumed
+
+
+def test_codex_without_a_config_file_still_isolates(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    argv = CodexAdapter(tmp_path / "sessions").build_command(spec(tmp_path))
+    assert "--ignore-user-config" in argv and "-c" not in argv
+
+
+@pytest.mark.parametrize(
+    ("harness", "flag", "value"),
+    [
+        ("claude", "--effort", "low"),
+        ("grok", "--reasoning-effort", "high"),
+    ],
+)
+def test_effort_flag_is_passed_when_set(registry, tmp_path, harness, flag, value):
+    argv = registry[harness].build_command(spec(tmp_path, effort=value))
+    assert argv[argv.index(flag) + 1] == value
+    # Effort is not isolation: it applies even with the user's config left alone.
+    plain = registry[harness].build_command(spec(tmp_path, effort=value, isolate=False))
+    assert plain[plain.index(flag) + 1] == value
+
+
+@pytest.mark.parametrize("harness", ["claude", "grok", "codex"])
+def test_no_effort_flag_leaves_the_cli_default(registry, tmp_path, harness):
+    argv = registry[harness].build_command(spec(tmp_path))
+    assert "--effort" not in argv and "--reasoning-effort" not in argv
+    assert not any("model_reasoning_effort" in part for part in argv)
+
+
+def test_codex_effort_overrides_the_users_default(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    (tmp_path / "config.toml").write_text('model_reasoning_effort = "medium"\n')
+    adapter = CodexAdapter(tmp_path / "sessions")
+    argv = adapter.build_command(spec(tmp_path, effort="low"))
+    efforts = [
+        argv[i + 1] for i, part in enumerate(argv) if part == "-c" and "reasoning" in argv[i + 1]
+    ]
+    assert efforts == ['model_reasoning_effort="low"']
+    resumed = adapter.build_command(spec(tmp_path, resume_session="t1", effort="high"))
+    assert 'model_reasoning_effort="high"' in resumed and resumed[:3] == ["codex", "exec", "resume"]
+
+
+def test_codex_effort_without_isolation_still_applies(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    argv = CodexAdapter(tmp_path / "sessions").build_command(
+        spec(tmp_path, effort="medium", isolate=False)
+    )
+    assert 'model_reasoning_effort="medium"' in argv
+
+
+def test_tier_effort_mapping_and_chief_verifier_floor():
+    from swarm.spec import RoleKind, effort_for
+
+    assert [
+        effort_for(t, RoleKind.WORKER) for t in ("cheap", "standard", "strong", "frontier")
+    ] == [
+        "low",
+        "low",
+        "medium",
+        "high",
+    ]
+    # Chiefs and verifiers judge other work, so they keep at least medium.
+    assert effort_for("cheap", RoleKind.CHIEF) == "medium"
+    assert effort_for("standard", RoleKind.VERIFIER) == "medium"
+    assert effort_for("frontier", RoleKind.VERIFIER) == "high"
+    # An explicit override wins over both the tier and the floor.
+    assert effort_for("frontier", RoleKind.WORKER, "xhigh") == "xhigh"
+    assert effort_for("cheap", RoleKind.VERIFIER, "low") == "low"
+
+
+def test_role_and_chief_effort_are_validated_from_yaml():
+    from pydantic import ValidationError
+
+    from swarm.spec import ChiefSpec, RoleSpec
+
+    assert RoleSpec(name="qa", harness="claude", tier="cheap", effort="high").effort == "high"
+    assert RoleSpec(name="qa", harness="claude").effort is None
+    assert ChiefSpec(harness="claude", effort="medium").effort == "medium"
+    with pytest.raises(ValidationError):
+        RoleSpec(name="qa", harness="claude", effort="ludicrous")
+    with pytest.raises(ValidationError):
+        ChiefSpec(harness="claude", effort="ludicrous")

@@ -39,6 +39,8 @@ class AgyAdapter(HarnessAdapter):
             "stream-json",
             "--dangerously-skip-permissions",
         ]
+        if spec.isolate:
+            argv.append("--disable-slash-commands")
         if spec.model:
             argv += ["--model", spec.model]
         if spec.resume_session:

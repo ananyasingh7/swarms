@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tomllib
 from pathlib import Path
 
 from swarm.adapters.base import (
@@ -11,7 +12,9 @@ from swarm.adapters.base import (
     HarnessAdapter,
     QuotaSample,
     RunSpec,
+    RunUsage,
     clip,
+    count,
     error_event,
     from_epoch,
     try_json,
@@ -20,6 +23,43 @@ from swarm.adapters.base import (
 ACCOUNT = "openai"
 _WINDOWS = {"primary": "five_hour", "secondary": "seven_day"}
 _NOISE = ("is ignoring", "unrecognized configuration", "deprecated")
+# --ignore-user-config drops plugins, MCP servers, hooks, and notify from config.toml, but
+# also the user's model defaults. These few are carried over so runs behave the same.
+KEPT_SETTINGS = ("model", "model_reasoning_effort", "model_auto_compact_token_limit")
+
+
+def kept_settings(config_path: Path) -> dict[str, str | int | float]:
+    """The user's model defaults from config.toml, as scalars safe to pass back with -c."""
+    try:
+        config = tomllib.loads(config_path.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    return {
+        key: config[key]
+        for key in KEPT_SETTINGS
+        if isinstance(config.get(key), str | int | float) and not isinstance(config[key], bool)
+    }
+
+
+def config_override(key: str, value: str | int | float) -> list[str]:
+    return ["-c", f"{key}={json.dumps(value)}"]
+
+
+def turn_usage(usage: dict | None) -> RunUsage | None:
+    """OpenAI-style usage: input_tokens includes cached input, so uncached input is what is left
+    after the cache reads and writes are taken out."""
+    if not isinstance(usage, dict):
+        return None
+    cached = count(usage.get("cached_input_tokens"))
+    written = count(usage.get("cache_write_input_tokens"))
+    return RunUsage(
+        source="codex.turn",
+        input_tokens=max(0, count(usage.get("input_tokens")) - cached - written),
+        output_tokens=count(usage.get("output_tokens")),
+        cache_read_tokens=cached,
+        cache_write_tokens=written,
+        reasoning_tokens=count(usage.get("reasoning_output_tokens")),
+    )
 
 
 def rate_limit_samples(rate_limits: dict, account: str) -> list[QuotaSample]:
@@ -78,6 +118,8 @@ class CodexAdapter(HarnessAdapter):
 
     def __init__(self, sessions_dir: Path) -> None:
         self.sessions_dir = sessions_dir
+        # CODEX_HOME holds both sessions/ and config.toml.
+        self.kept = kept_settings(sessions_dir.parent / "config.toml")
 
     def provider_account(self, model: str | None, provider: str | None) -> str:
         return ACCOUNT
@@ -87,6 +129,20 @@ class CodexAdapter(HarnessAdapter):
         if spec.resume_session:
             argv += ["resume", spec.resume_session]
         argv += ["--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"]
+        if spec.isolate:
+            argv.append("--ignore-user-config")
+            for key, value in self.kept.items():
+                # An explicit role model or effort wins over the user's defaults.
+                overridden = (key == "model" and spec.model) or (
+                    key == "model_reasoning_effort" and spec.effort
+                )
+                if overridden:
+                    continue
+                argv += config_override(key, value)
+            if spec.web_search:
+                argv += config_override("web_search", "live")
+        if spec.effort:
+            argv += config_override("model_reasoning_effort", spec.effort)
         if spec.model:
             argv += ["-m", spec.model]
         argv.append(self.compose_prompt(spec))
@@ -102,7 +158,13 @@ class CodexAdapter(HarnessAdapter):
         if kind in ("item.started", "item.completed"):
             return self._item(event.get("item", {}), kind == "item.completed", account)
         if kind == "turn.completed":
-            return [AgentEvent("result", {"success": True, "usage": event.get("usage")})]
+            return [
+                AgentEvent(
+                    "result",
+                    {"success": True, "usage": event.get("usage")},
+                    usage=turn_usage(event.get("usage")),
+                )
+            ]
         if kind == "turn.failed":
             message = str((event.get("error") or {}).get("message") or "turn failed")
             return [error_event(message, account), AgentEvent("result", {"success": False})]
