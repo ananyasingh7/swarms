@@ -2,214 +2,233 @@
 
 # Token audit: where agent runs spend tokens
 
-Measured on this worktree at commit `59aaaa6` (2026-11-29). No model calls were made. Sizes below are bytes of text the control plane injects, plus offline harness reports (`hermes prompt-size`, `grok inspect --json`, CLI `--help`). Token figures are `bytes / 4`, which tracks English and code closely enough to rank work. They are not provider tokenizer counts.
+Code measured at `59aaaa6`; this file is at `e90d270` (no code changed since). No model calls were made. Byte sizes come from the injected text (`prompts.role_instructions` run on `docs/example.swarm.yaml`) and from offline reports (`hermes prompt-size`, `grok inspect --json`, CLI `--help`). Token figures are `bytes / 4`, which ranks work well but is not a provider tokenizer count. Recorded per-request usage comes from `server/tests/fixtures/`.
 
-**Headline.** A worker's swarm prompt is about 500–2,000 tokens. The CLI in front of it loads 10,000–25,000 tokens of tools, skills, and memory before it reads that prompt, and a resumed session replays every earlier tool result. Optimizing the wording in `prompts.py` does not move the usage window. Isolating the CLI and stopping large resumes does.
+**Headline.** A worker's swarm text is about 500–2,000 tokens. The CLI wrapped around it adds a fixed prefix of about 20,000 tokens on Claude (measured, below) and about 24,000 on Hermes (earlier report). Most of the usage-window cost is **cold** starts: a session whose prefix is not in cache pays full price for it, and a resumed transcript pays the same if its cache has expired. Trimming the wording in `prompts.py` moves little. Isolating the CLI, keeping the prefix shareable, and avoiding cold restarts move a lot.
 
-Percentages are an estimated share of **all tokens a multi-hour team project spends** (chief + workers + reviewers), on this machine's harness config. They overlap. Do not add them.
+Percentages are judgment estimates of each change's share of **all tokens a multi-hour team project spends** (chief, workers, reviewers) on this machine's config. They are not measured. They overlap, so do not add them. The "Before any change" section lists the measurement that would confirm them.
 
-Cache reads still count, but much less than fresh tokens. An independent 2026 measurement of a Claude subscription put 1% of the 5-hour window at about 166k new tokens versus about 11 million cache-read tokens (roughly 1/67). Source: [limitcast.dev](https://limitcast.dev/blog/claude-code-usage-limits/). Claude Code's own cache lifetime for a subscription is about one hour for the main conversation and five minutes for subagents ([Requesty, 2026-11-20](https://www.requesty.ai/blog/claude-code-prompt-caching), pointing at Claude Code's prompt-caching docs). A stall of 15 minutes is still inside Claude's hour, and already past a 5-minute API or Codex cache. The same resume is cheap on Claude and a full rewrite on a short-lived cache.
+## Cost model (what the numbers below assume)
+
+Official Claude prompt-caching pricing, relative to base input (1×): cache read 0.1×, 5-minute cache write 1.25×, 1-hour cache write 2×. The default TTL is 5 minutes, and the 1-hour cache is optional. Each read resets the clock ([Claude prompt caching docs](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)). Third-party posts say the default changed in March 2026. Those posts are unverified and this audit does not rely on them.
+
+Recorded Claude runs in this repo write to the **1-hour** tier. `server/tests/fixtures/claude.jsonl` line 6 has `cache_creation.ephemeral_1h_input_tokens: 19834`, and a second run (`claude_tool.jsonl`, line 6) writes 19,562 the same way. That is the fixed prefix (system prompt, tool schemas, skills, memory) on Claude. Later requests in the same run read 9,328 and 29,006 tokens from cache.
+
+Consequences used below:
+
+- **Cold start** (new session, prefix not cached): about 20k tokens at 2× ≈ 40k base-input equivalents on Claude.
+- **Warm resume** (cache still live): transcript × 0.1. Cheap.
+- **Cold resume** (cache expired): transcript × 2. This is worse than a cold start once the transcript is larger than the fixed prefix, about 20k on Claude.
+
+Subscription usage windows weight cache reads much lower than API prices. One independent measurement put a cache read at about 1/67 of a fresh token ([limitcast.dev](https://limitcast.dev/blog/claude-code-usage-limits/), one account, so treat as indicative). Direction matters more than the ratio. Non-Claude caches are not measured here, so their TTL is unknown.
 
 ## What is injected, by run type
 
-`Dispatcher._start_task_run` (`server/swarm/dispatcher.py:686`) and `_maybe_wake_chief` (`:807`) build every prompt. `Runner.start` (`server/swarm/runner.py:92`) stores it and spawns the CLI. The dispatcher loop itself is not a model call: it wakes every `dispatch_interval_seconds` (default 5s, `server/swarm/config.py:33`) and only starts a CLI when a task is ready or the chief gate opens.
+`Dispatcher._start_task_run` (`server/swarm/dispatcher.py:686`) and `_maybe_wake_chief` (`:807`) build every prompt. `Runner.start` (`server/swarm/runner.py:92`) stores it and spawns the CLI. The dispatcher loop calls no model: it wakes every `dispatch_interval_seconds` (5 s, `server/swarm/config.py:33`) and starts a CLI only when a task is ready or the chief gate opens.
 
 | Run | When it fires | New text the swarm adds | Measured size |
 |---|---|---|---|
-| Chief tick | See cadence below | Role instructions + board + news + messages + goal | Instructions 5,074 B (~1,270 tok) for a 7-model team. Tick 7,628 B (~1,900 tok) with 8 agents, 12 open tasks, 15 closed, 8 news lines |
-| Worker, first turn or fresh session | Task ready, no resumable session | Instructions + title, description, worktree, dep summaries, rejection notes, handoff, messages | Instructions ~1,800–2,100 B (~500 tok). Fresh task + one message 1,727 B. Continue prompt 594 B |
-| Worker, resume | Same agent, same task, previous run not `failed` | "Continue the task" + pending messages only | 594 B (~150 tok) plus the **entire previous session** |
-| Handoff (inside a fresh worker turn) | `resume is None` and the task was worked before (`dispatcher.py:730-732`) | Checkpoint, last 5 texts, git log + diff stat | Large sample 11,070 B (~2,800 tok). Git block alone 3,682 B. No cap on the checkpoint body |
+| Chief tick | See cadence below | Role instructions + board + news + messages + goal | Example chief instructions **3,480 B** (~870 tok). Team chief with 7-member roster, earlier measurement: 5,074 B. Full tick with 8 agents, 12 open and 15 closed tasks, 8 news lines: 7,628 B (~1,900 tok) |
+| Worker, first turn or fresh session | Task ready, no resumable session | Instructions + title, description, worktree, dep summaries, rejection notes, handoff, messages | Example builder instructions **2,135 B** (~530 tok). Fresh task + one message 1,727 B |
+| Worker, resume | Same agent, same task, same target, previous run not `failed` | "Continue the task" + pending messages | 594 B (~150 tok) plus the **entire previous session** on a cold cache |
+| Handoff (fresh worker turn) | `resume is None` and the task was worked before (`dispatcher.py:731-732`) | Checkpoint, last 5 texts, git log + diff stat | Sample 11,070 B (~2,800 tok). Git block alone 3,682 B. Checkpoint body has no cap |
 | Review, first turn | Review task, no session yet | Verifier instructions + description + author summary + git stat. Prompt then tells the model to run `git diff` and the tests | Review prompt sample 6,325 B (~1,600 tok) plus whatever `git diff` returns into the session |
-| Verdict nudge | Same reviewer, same review task, session exists (`dispatcher.py:722-723`) | Four-line "run swarmctl verdict" | 353 B (~90 tok) plus the **entire review session** |
-| Dependency block | Fresh worker prompt only | Each prerequisite `summary` | Hard-capped at 6,000 characters each (`prompts.py:195`). Three full caps = 19,437 B (~4,900 tok) |
+| Verdict nudge | Same reviewer, same review task, session exists (`dispatcher.py:722-723`) | Four-line "run swarmctl verdict" | 353 B (~90 tok) plus the **entire review session** on a cold cache |
+| Dependency block | Fresh worker prompt only | Each prerequisite `summary` | Capped at 6,000 characters **each**, no count limit (`prompts.py:195`). Three full caps ≈ 19,400 B (~4,900 tok) |
 
-Role-instruction breakdown (team shape: 1 chief, 7 members), from `prompts.role_instructions`:
+Role-instruction pieces (`prompts.role_instructions`, `server/swarm/prompts.py`):
 
 | Piece | Bytes | Where |
 |---|---|---|
-| Example chief (no team roster) | 3,484 | `prompts.py:103-160` |
+| Header with agent id and goal | ~200 | `prompts.py:105-107` |
+| Example chief (no team roster) | 3,480 | `prompts.py:103-160` |
 | Team chief (roster + delegation) | 5,074 | roster `prompts.py:65-82`, delegation `:85-100` |
-| Worker / researcher / verifier | 1,831 / 1,967 / 1,902 | `:131-156` |
-| Shared `swarmctl` preamble | 509 | `:10-17` |
+| Worker / researcher / verifier | 2,135 / ~1,970 / 2,216 (verifier measured on example spec) | `:131-156` |
+| Shared `swarmctl` preamble (includes `swarmctl status`) | 509 | `:10-17` |
 | Chief command list | 898 | `:25-37` |
 | Worker command list | 267 | `:19-23` |
 | Verifier command list | 165 | `:39-42` |
 | Guardrails | 520 | `:44-53` |
-| Team roster, 7 members | 888 | `:65-82` |
-| Delegation policy | 1,122 | `:85-100` |
 
-The project goal is written twice on a chief tick: inside the instructions (`prompts.py:105-107`, and it is true that `team.goal in instructions`) and again as `Current goal:` (`prompts.py:292`). Closed-task lines in the board are already capped (last 15, 160 characters, `server/swarm/board.py:61-63`). News lines are capped at 400 characters (`dispatcher.py:952`). Message bodies and checkpoint markdown are not capped (`prompts.py:163-166`, `:222`).
+The goal appears in the **system** prefix (`prompts.py:107`) and again in the user turn (`:292`). The header also carries the per-agent id, so no two agents share a system prefix, even two agents in the same role.
+
+Board closed-task lines are capped (last 15, 160 characters, `server/swarm/board.py:61-63`). News lines are capped at 400 characters (`dispatcher.py:952`). Message bodies (`prompts.py:163-166`) and checkpoint markdown (`:222`) are not capped.
 
 ### Cadence (how often the meter runs)
 
 | Knob | Default | Effect |
 |---|---|---|
-| Dispatcher tick | 5 s | No tokens. `server/swarm/config.py:33`, `dispatcher.py:122-132` |
-| Chief heartbeat | 10 min | Wakes the chief with an empty news list. `spec.py:130`, gate at `dispatcher.py:828-830` |
-| Routine batch | 5 min | Merges, approvals, handoffs wait while work is still flowing. Urgent news wakes immediately. `spec.py:135`, `dispatcher.py:874-883`. Urgent kinds: `dispatcher.py:49-57` |
-| Chief session length | 6 turns, then a fresh session | Comment at `dispatcher.py:851-856`: a resume re-reads its history every tick. Injected user text alone grows 7.6 KB × turn (turn 6 ≈ 46 KB, ~11k tok) **before tool results** |
-| Chief retry | 60 s after a failed chief run | `dispatcher.py:61`, `:818-819` |
-| Stall kill | 15 min with no output and no CPU | `spec.py:147`, `dispatcher.py:328-346`. Status is `stalled`, not `failed` |
-| Run timeout | 60 min (chief capped at 30) | `spec.py:153`, chief at `dispatcher.py:870` |
+| Dispatcher tick | 5 s | No tokens. `config.py:33`, `dispatcher.py:122-132` |
+| Chief heartbeat | 10 min | Wakes the chief with an empty news list. `spec.py:130` |
+| Routine batch | 5 min | Merges, approvals, handoffs wait while work flows. Urgent news wakes at once. `spec.py:135`, urgent kinds `dispatcher.py:49-57` |
+| Chief session length | 6 turns, then a fresh session | `dispatcher.py:851-856`. A resume replays history every tick |
+| Chief retry | 60 s after a failed chief run | `dispatcher.py:60`, gate `:818` |
+| Stall kill | 15 min with no output and no CPU | `spec.py:147`, `dispatcher.py:328-346`. Status `stalled`, not `failed` |
+| Run timeout | 60 min (chief capped at 30) | `spec.py:153`, chief `dispatcher.py:870` |
 | Worker turns | 12, then the task fails | `spec.py:150`, `dispatcher.py:693-695` |
-| Review turns | 3 with no `swarmctl verdict`, then a new reviewer; after two reviewers, a human | `spec.py:152`, `dispatcher.py:690-692`, `:1090-1127` |
+| Review turns | 3 with no `swarmctl verdict`, then a new reviewer; after two reviewers, a human | `spec.py:152`, `dispatcher.py:690-692`, `_reroute_review` `:1090` |
 | Attempts | 6 | `spec.py:149`. A new attempt is a new assignee or a non-continuing start (`dispatcher.py:754`) |
 
-Resume rule (`dispatcher.py:771-783`): the latest run of this agent on this task that has a `session_id` and whose status is not `failed`. **Stalled, timed out, and killed runs resume.** A 15-minute stall on a provider with a 5-minute prompt cache replays the whole trace as new tokens. Claude's one-hour subscription cache usually still hits, so that replay is cheap there and expensive everywhere else.
+**Resume rule** (`_task_session`, `dispatcher.py:771-783`): the latest run of this agent on this task that has a `session_id`, is not `failed`, and used the **same** harness, model, and provider. Stalled, timed-out, and killed runs resume. The chief uses the same target check (`dispatcher.py:850`).
 
-On resume, `HarnessAdapter.compose_prompt` (`server/swarm/adapters/base.py:163-166`) sends only the new user text for CLIs without a system-prompt flag (Codex, Hermes, OpenCode, Antigravity). Claude, Grok, and Pi still append the full role instructions on every resume (`claude.py:40-41`, `grok.py:36-37`, `pi.py:35-36`). Claude's default `--system-prompt-snapshot` (on, per `claude --help`) records that prefix on the first request and **ignores later changes until compact**. A goal edit in the middle of a chief session does not reach a resumed Claude until turn 6 forces a fresh session.
+On resume, `HarnessAdapter.compose_prompt` (`adapters/base.py:163-166`) sends only the new user text for CLIs without a system-prompt flag (Codex, Hermes, OpenCode, Antigravity). Claude, Grok, and Pi still append the full role instructions on every resume (`adapters/claude.py:40-41`, `grok.py:36-37`, `pi.py:35-36`). Because the prefix is identical each time, those re-sends are cache hits on a warm cache. They are not free on a cold one.
 
 Example project `docs/example.swarm.yaml` is more aggressive than the defaults: heartbeat 8 minutes, stall 12, timeout 40, `max_turns_per_task` 8. It does not set `max_session_turns` or `routine_wake_minutes`, so those stay 6 and 5.
 
 ## Harness flags that dominate cost
 
-Swarm passes a full-permission flag and, where the CLI allows it, the role text. It does not pass a tool allowlist, an MCP config, a skill disable, a reasoning effort, or an isolated config directory. `scrubbed_environ` (`runner.py:33-40`) drops secrets and `CLAUDECODE` nesting markers. It leaves `HOME` in place, so each CLI reads the user's real config.
+Swarm passes a full-permission flag and, where the CLI allows it, the role text. It passes no tool allowlist, no MCP config, no skill disable, no reasoning effort, and no isolated config directory. `scrubbed_environ` (`runner.py:33-40`) drops secrets and nesting markers. It leaves `HOME` alone, so each CLI reads the user's real config.
 
-### Fixed prefix, measured on this machine
-
-| Harness | What swarm passes | What the CLI still loads | Measured |
+| Harness | What swarm passes | What the CLI still loads | Measured here |
 |---|---|---|---|
-| Hermes | `hermes -z PROMPT --yolo` (`hermes.py:30-38`). Instructions are inlined on a fresh session, omitted on resume | Default system prompt, skill index, memory, profile, 33 tool schemas | `hermes prompt-size --json`: system 36,230 B, of which skills-index 11,688 B and AGENTS/cwd context 4,146 B; tool JSON 59,785 B. **Fixed input ≈ 96 KB, ~24,000 tokens**, before the swarm prompt. The largest skill body on disk is 140 KB and is not in the index; it is paid if the model opens it |
-| Grok | `grok -p --permission-mode bypassPermissions --always-approve`, `--rules` = full instructions every time (`grok.py:21-38`) | `grok inspect --json` in this worktree: **120 user skills** (name + description ≈ 54 KB, ~12–14k tok), global `~/.claude/Claude.md` (3,897 B, inspect says ~974 tok), MCP server `aws-mcp` from `~/.claude.json`, 3 plugins, 2 hooks. No `--no-memory`, `--no-subagents`, `--disable-web-search`, or `--tools` |
-| Claude | `claude -p --verbose --dangerously-skip-permissions`, `--append-system-prompt` every time (`claude.py:27-42`) | User and project settings, skills, plugins, MCP, `CLAUDE.md`. This machine has 31 skills under `~/.claude/skills` and `aws-mcp` in `~/.claude.json`. Not measured live (that would spend a turn). Published headless runs land anywhere from ~3k tokens with `--strict-mcp-config` to tens or hundreds of thousands when MCP connectors are expanded ([Verboo, 2026-11-02](https://verboo.ai/en/blog/claude-code-print-mcp-tokens)) | 
-| Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox` (`codex.py:85-92`). Fresh prompt is `instructions + prompt` (`base.py:166`). Resume drops instructions from the new message | `~/.codex/config.toml` sets `model_reasoning_effort = "medium"` and enables bundled plugins (documents, spreadsheets, presentations, computer-use, browser, pdf, code-review, and others) plus MCP servers `node_repl`, `computer-use`, `rea`, `aws-mcp`. Swarm never overrides effort or passes `--ignore-user-config` | 
-| Pi | `--append-system-prompt`, `--approve` (`pi.py:26-37`) | MCP and extension tools stay on. The CLI has `--no-mcp` and `--tools` and swarm uses neither | 
-| Antigravity | prompt via `compose_prompt`, `--dangerously-skip-permissions` (`agy.py:33-46`). No system-prompt flag, so instructions are prepended on every fresh session | `--disable-slash-commands` exists and is not passed | 
-| OpenCode | `opencode run --format json --auto` (`opencode.py:27-33`) | No tool or MCP flag in the adapter | 
+| Claude | `claude -p … --dangerously-skip-permissions --append-system-prompt` (`adapters/claude.py:27-42`) | User and project settings, skills, plugins, MCP, `CLAUDE.md` | Fixed prefix **≈19.8k tokens** on first request (fixture, above). Skill count and MCP not measured live (that would spend a turn) |
+| Grok | `grok -p --permission-mode bypassPermissions --always-approve`, `--rules` = full instructions on every turn (`grok.py:21-38`) | 120 user skills (≈54 KB of descriptions), global `~/.claude/Claude.md` (3,897 B), MCP `aws-mcp`, 3 plugins, 2 hooks (`grok inspect --json`, earlier run). Fixture shows ≈23k cached prefix per request (`grok_messages.jsonl` lines 2, 4) | Partial |
+| Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox` (`adapters/codex.py:85-92`). Fresh prompt is instructions + prompt (`base.py:166`). Resume drops instructions | `~/.codex/config.toml` sets `model_reasoning_effort = "medium"` (line 2) and enables at least 8 bundled plugins (lines 170–193), plus MCP servers `node_repl`, `computer-use`, `rea`, `aws-mcp`. Swarm never sets effort or passes `--ignore-user-config` | Config read directly |
+| Pi | `--append-system-prompt`, `--approve` (`adapters/pi.py:26-37`) | MCP and extension tools stay on | Not measured |
+| Hermes | `hermes -z PROMPT --yolo --accept-hooks` (`adapters/hermes.py:31`). Instructions on fresh sessions only | Default system prompt, skill index, memory, 33 tool schemas | Earlier `hermes prompt-size --json`: ~96 KB fixed (≈24k tokens); skill index 11.7 KB, tool JSON 59.8 KB. Not re-run |
+| Antigravity | prompt via `compose_prompt`, `--dangerously-skip-permissions` (`agy.py:33-46`). Instructions prepended on every fresh session | `--disable-slash-commands` exists and is not passed | Not measured |
+| OpenCode | `opencode run --format json --auto` (`opencode.py:27-33`) | No tool or MCP flag in the adapter | Not measured |
 
-Repo `CLAUDE.md` and `AGENTS.md` are the same 2,900 bytes. Grok's inspect listed only the global Claude file for this worktree, not the repo copies. Claude Code reads `CLAUDE.md` at session start. Shipping two identical copies is a latent double load for any CLI that reads both.
+Flags confirmed against installed `--help` (this machine, 2026-11-29):
 
-`--bare` on Claude skips hooks, skills, plugins, MCP, memory, and `CLAUDE.md`, which is what we want for tokens, and it also **refuses the subscription OAuth keychain** (`claude --help`: auth is strictly `ANTHROPIC_API_KEY`). The runner deletes API keys from the environment. `--bare` would break Claude runs or push them onto a billed API key. Do not use it here. `--strict-mcp-config` without `--mcp-config` drops MCP and keeps subscription login.
+- Claude: `--strict-mcp-config` (use only `--mcp-config` servers), `--disable-slash-commands` (disables skills and commands), `--disallowedTools` (deny-list), `--tools` (built-in allowlist), `--effort`, `--autocompact <auto|tokens>` (**minimum 100k tokens**), `--system-prompt-snapshot`, `--exclude-dynamic-system-prompt-sections`.
+- Grok: `--no-memory`, `--no-subagents`, `--disable-web-search`, `--tools`, `--max-turns`, `--reasoning-effort`, `--system-prompt-override`.
+- Codex: `--ignore-user-config` (drops `config.toml`; auth still uses `CODEX_HOME`), `-c key=value`.
+- Pi: `--no-mcp`, `--no-tools`, `--no-builtin-tools`, `--tools` (allowlist), `--no-extensions`.
+- Hermes: `-t/--toolsets`.
+
+Claude's `--bare` skips hooks, skills, plugins, MCP, memory, and `CLAUDE.md`. That is what we want for tokens, but it also refuses subscription OAuth (auth is `ANTHROPIC_API_KEY` only, per `claude --help`). The runner removes API keys from the environment. Do not use `--bare` here.
+
+Repo `CLAUDE.md` and `AGENTS.md` are the same 2,900 bytes. Shipping two identical copies is a latent double load for any CLI that reads both.
 
 ## Ranked savings
 
-Estimates assume a team like the one above, several parallel workers, a frontier chief, and tasks that take 2–4 swarm turns. The high end is a short-lived prompt cache (stall and heartbeat both outlive a 5-minute TTL). The low end is a warm Claude subscription cache.
+Estimates are judgment, scoped to the swarm's own traffic. The high end is a cold cache (stalls, heartbeats, and non-Claude providers). The low end is a warm Claude cache, where most of the prefix is read at 0.1×.
 
-### 1. Isolate every CLI from user skills, MCP, plugins, and memory — about 15–30%
+### 1. Isolate every CLI from user skills, MCP, plugins, and memory — 15–30% cold, 5–10% warm
 
-This is paid on **every** run, including the first turn and every nudge, and it sits in front of the cache prefix so a single extra MCP server invalidates everyone.
+The fixed prefix is paid on every cold start and every fresh chief session. Claude's ≈20k is the measured example. A large skill list, MCP server, or plugin changes that prefix for every agent.
 
-- Claude: add `--strict-mcp-config` and `--disable-slash-commands`. Do not add `--bare`. `server/swarm/adapters/claude.py:27-42`.
-- Grok: add `--no-memory`, `--no-subagents`, `--disable-web-search` (leave web on only for `RoleKind.RESEARCHER`). 120 skill descriptions are the large measured piece. `grok.py:21-38`. There is no skill-disable flag in `grok --help`; `--system-prompt-override` plus a small `--tools` list is the lever if skills cannot be turned off.
-- Codex: stop inheriting plugins and MCP. `--ignore-user-config` keeps `CODEX_HOME` auth (`codex exec --help`) but needs a check that login still works. `codex.py:85-92`.
-- Hermes: pass a short `--toolsets` list. The offline report is ~24k tokens before the task. `hermes.py:30-38`.
-- Pi: `--no-mcp` and an allowlist `--tools`. `pi.py:26-37`.
-- Antigravity: `--disable-slash-commands`. `agy.py:33-46`.
+- Claude: add `--strict-mcp-config` and `--disable-slash-commands`. Add `--disallowedTools` for the subagent tool (confirm its name against the installed CLI first; see item 5). Keep `--tools` unrestricted for workers, which need Bash, Edit, and git.
+- Grok: add `--no-memory` and `--disable-web-search` for non-researchers. `--no-subagents` is covered in item 5. Skill count is the largest measured piece; `--system-prompt-override` with a small `--tools` list is the fallback if skills cannot be turned off.
+- Codex: add `--ignore-user-config` and verify auth still works. Otherwise drop plugins and MCP per profile with `-p`.
+- Pi: `--no-mcp --no-extensions`, and `--tools` as an allowlist for the role.
+- Hermes: `-t` with a short toolset list (`hermes.py:31`).
+- Antigravity: `--disable-slash-commands` (`agy.py:33-46`).
 
-Risk: medium. Agents lose house skills and MCP that a task might have wanted. Swarm tasks are supposed to be self-contained in the worktree. Keep a per-role escape (researcher may search the web). Auth regressions on Codex `--ignore-user-config` and Claude `--bare` are the failure mode to test before shipping.
+Risk: medium. Agents lose house skills and MCP that a task might have used. Swarm tasks should be self-contained in the worktree. Keep a researcher escape for web search. Test auth on Codex `--ignore-user-config` and Claude `--strict-mcp-config` before shipping.
 
-### 2. Resume only small, fresh sessions — about 15–25%
+### 2. Make the system prefix shareable and byte-stable — 5–15% on cold starts
 
-`_task_session` (`dispatcher.py:771-783`) resumes any non-failed run. Combined with `max_turns_per_task` of 12 (`spec.py:150`), a worker that reads the tree on turn 1 re-sends that transcript on turns 2–12. The continue prompt itself is 594 bytes. The transcript is the bill.
+Today the system prefix is different for every agent and every goal edit. `role_instructions` puts the agent id and goal in the header (`prompts.py:105-107`), and the goal is repeated in the user turn (`:292`). The worktree path also differs per agent.
 
-Concrete change:
+- Move the agent id and goal out of `role_instructions` into the user turn. Same-role agents then share one prefix in the cache.
+- Claude: add `--exclude-dynamic-system-prompt-sections`. Per `claude --help` it moves cwd, env info, memory paths, and git status from the system prompt into the first user message. It applies here because swarm uses `--append-system-prompt`, not `--system-prompt`.
+- Leave `--system-prompt-snapshot` at its default (on). It records the prefix on the first request and reuses it on resume. Goal edits mid-session therefore do not reach a resumed Claude chief until the session is recycled, so pair this with item 7.
 
-- Resume only when the previous status is `succeeded` (the model finished a turn and is waiting on a message or a rejection), not `stalled`, `timeout`, or `killed`.
-- If the stored transcript is over a byte cap, start fresh and pass the checkpoint that `_save_interrupted_work` already writes (`dispatcher.py:1037-1062`).
-- Prefer a fresh session whenever the gap since `ended_at` exceeds the provider cache TTL (5 minutes for API-style caches, under an hour for Claude subscription). A stall at 15 minutes (`spec.py:147`) is already past the short TTL.
+Risk: low. The goal and agent id still reach the model in the user message. The failure mode is a role that loses its identity line, which the first user message can carry. Verify with the Claude fixture that the first request still shows the instructions.
 
-Risk: medium. A fresh session can redo a finished edit. The checkpoint and the git log are the mitigation; they are already committed by `_commit_wip` (`dispatcher.py:1027-1035`). The dangerous case is a succeeded turn that was about to be resumed with a one-line rejection: that one **should** keep the session, because the cache is warm and the new text is ~150 tokens.
+### 3. Refuse cold resumes of large transcripts — 10–20%
 
-### 3. Set Codex reasoning effort from the tier — about 8–15%
+`_task_session` (`dispatcher.py:771-783`) resumes any non-failed run on the same target. A warm resume is cheap on Claude (reads at 0.1×). A **cold** resume rewrites the whole transcript at 2×. By the cost model above, a cold resume costs more than a cold start once its transcript exceeds about 20k tokens.
 
-`~/.codex/config.toml` has `model_reasoning_effort = "medium"`. Every swarm `codex exec` inherits it. Reasoning tokens are output. Cheap and standard roles should pass `-c model_reasoning_effort="low"` (or the current CLI key), strong `medium`, frontier `high`. `server/swarm/adapters/codex.py:85-92` and the tier on `RoleSpec` (`spec.py:70`).
+Concrete rule, which needs the per-run usage from item 0:
 
-Risk: low on cheap work, medium if a "standard" task is actually hard. The chief already has the policy "use the cheapest tier that can do the job" (`prompts.py:90-92`); the CLI setting undoes that for Codex.
+- Resume if the cache is still warm (last request under the provider's TTL: 1 hour for Claude as recorded, unknown elsewhere until measured), **or** the transcript is smaller than the fixed prefix.
+- Otherwise start fresh and pass the checkpoint that `_save_interrupted_work` already writes (`dispatcher.py:1037-1062`).
+- A stall at 15 minutes (`spec.py:147`) is well past a 5-minute TTL, so it is a cold resume on any non-Claude provider.
 
-### 4. One review turn, a capped diff, no second full-tree read — about 8–15%
+Risk: medium. A fresh session can redo a finished edit. The checkpoint and git log are the mitigation, and `_commit_wip` (`dispatcher.py:1027-1035`) already commits the work. Keep the session for a succeeded turn that gets a one-line rejection: that case is warm and cheap.
 
-`review_prompt` (`prompts.py:233-241`) already includes `git diff --stat` and then orders a full `git diff ${base}...HEAD` plus a build and tests. That diff enters the session. The nudge (`prompts.py:245-254`, sent at `dispatcher.py:722-723`) replays it, up to `max_review_turns` of 3 (`spec.py:152`). A reviewer who writes the verdict in prose instead of `swarmctl verdict` pays for the diff two more times, then `_reroute_review` (`dispatcher.py:1090`) starts a **new** reviewer on a fresh session and does it again.
+### 4. Set reasoning effort from the tier — 8–15%
 
-Concrete change:
+`~/.codex/config.toml` sets `model_reasoning_effort = "medium"` (line 2). Every swarm `codex exec` inherits it. Reasoning is output-side, and output is priced higher than input. Set effort per tier: cheap and standard roles `low`, strong `medium`, frontier `high`. Use `codex exec -c model_reasoning_effort=…` (`adapters/codex.py:85-92`), `claude --effort` (`adapters/claude.py:27-42`), and `grok --reasoning-effort` (`grok.py:21-38`). The tier lives on `RoleSpec` (`spec.py:69-86`).
 
-- Inject a capped unified diff (for example 400 lines) and tell the reviewer not to run an uncapped `git diff` unless the stat was truncated.
-- After one turn with no verdict, send the nudge once. On the second miss, parse is unnecessary: cancel and reroute, or drop `max_review_turns` from 3 to 2.
-- Do not resume a review session that already contains a full diff just to append 353 bytes.
+Risk: low on cheap work. Medium if a "standard" task is actually hard. The chief already has the policy "use the cheapest tier that can do the job" (`prompts.py:90-92`), and the CLI default overrides it on Codex today.
 
-Risk: medium. A truncated diff can hide a bug. Keep the stat complete, truncate only hunks, and still run the project's `policy.checks`.
+### 5. Turn off nested subagents — 5–12%
 
-### 5. Turn off nested subagents — about 5–12%
+Swarm is already the supervisor. A subagent starts a new context from scratch and does a full read. Grok has `--no-subagents`. Claude has `--disallowedTools` (its subagent tool name must be confirmed, since it may be `Task` or `Agent` depending on the version). Neither adapter sets it. An earlier source cites about 2% of a 5-hour Claude window per subagent call, but that is one account and not verified here.
 
-Swarm is already the supervisor. Claude's Task tool and Grok's subagents start another context from scratch. The same independent write-up cites roughly 2% of a 5-hour Claude window per subagent, and those calls use the **5-minute** cache TTL, so they rarely hit. Grok has `--no-subagents` (`grok --help`). Claude can `--disallowedTools Task` (name should be confirmed against the installed CLI). Neither adapter sets it.
+Risk: low. A task that truly needs a subagent can shell out. The chief is the one that should fan out (`prompts.py:86-98`).
 
-Risk: low. A task that truly needs a subagent can shell out. The swarm chief is the one who should fan out (`prompts.py:86-98`).
+### 6. Review: one verdict turn, a capped diff, no second full-tree read — 8–15%
 
-### 6. Chief: fresh session every tick, slower heartbeat — about 5–10%
+`review_prompt` (`prompts.py:233-241`) includes `git diff --stat` and then orders a full `git diff ${base}...HEAD`, a build, and tests. That diff enters the session. The nudge (`prompts.py:245-254`, sent at `dispatcher.py:722-723`) resumes the same session. On a warm cache the nudge is cheap. The costly case is a reviewer that writes its verdict in prose: the swarm retries up to `max_review_turns` of 3 (`spec.py:152`), then `_reroute_review` (`dispatcher.py:1090`) starts a **new** reviewer on a cold session and repeats the diff.
 
-The board digest is a complete picture (`prompts.py:269-298`, built at `dispatcher.py:839`). Resuming the chief re-sends old boards and old tool results for up to 6 turns (`dispatcher.py:850-856`). Injected text alone is ~11k tokens by turn 6; `swarmctl logs` output in that session is unbounded.
+- Inject a capped unified diff (about 400 lines) and say an uncapped `git diff` is only needed if the stat was truncated.
+- Keep the stat complete. Truncate hunks, not paths.
+- Consider `max_review_turns` 2 so a cold reroute happens sooner, and keep `policy.checks` running on every review.
 
-- Default `max_session_turns` to 1. The code path already exists.
-- Raise `heartbeat_minutes` from 10 to 20–30 and `routine_wake_minutes` from 5 to 15 (`spec.py:130-135`). Urgent kinds stay immediate (`dispatcher.py:49-57`).
-- Pass the chief a tool allowlist of Bash limited to `swarmctl` and `git` read commands, so a tick cannot `cat` the repo.
+Risk: medium. A truncated diff can hide a bug. The stat and checks are the mitigation.
 
-Risk: low for the fresh session (the prompt tells the chief the digest is enough). Medium for a longer heartbeat: a stuck worker waits longer for a re-plan. Stall kill at 15 minutes still requeues without the chief (`dispatcher.py:328`).
+### 7. Chief: fresh session more often, slower heartbeat — 3–8%
 
-### 7. Compact inside a long CLI turn — about 5–10%
+The board digest is a complete picture (`prompts.py:269-298`, built at `dispatcher.py:839`). Resuming the chief replays its history each tick (`dispatcher.py:851-856`). Injected user text alone grows about 7.6 KB per turn, so turn 6 is about 46 KB before tool results. On a warm cache that is cheap; after a cold tick it is not, and the chief ticks on a 10-minute heartbeat.
 
-Most tokens are not the swarm prompt. They are the read/grep/test loop **inside one** `claude -p` or `codex exec` process. Claude has `--autocompact <auto|tokens>` and `--effort`. Grok has `--max-turns` and `--reasoning-effort`. Swarm sets none of these (`claude.py`, `grok.py`).
+- Lower `max_session_turns` from 6 to 3, or set it to 1 if item 3 is not yet live. The code path exists.
+- Raise `heartbeat_minutes` (10) and `routine_wake_minutes` (5) to 20 and 15 (`spec.py:130-135`). Urgent kinds stay immediate (`dispatcher.py:49-57`).
+- Give the chief Bash limited to `swarmctl` and read-only git, so a tick cannot `cat` the repo.
 
-Set effort `low` on cheap/standard, and an autocompact threshold so a run that has already pulled 80k tokens of files summarizes before continuing. Cap Grok `--max-turns` per role so a confused agent cannot loop to the 60-minute timeout (`spec.py:153`).
+Risk: low for session length; the prompt already tells the chief the digest is enough. Medium for a longer heartbeat: a stuck worker waits longer for a re-plan. The 15-minute stall kill still requeues without the chief (`dispatcher.py:328`).
 
-Risk: medium. Compaction drops a path or a test name the agent needed. Keep it off for the verifier, or set it high enough that a normal review fits underneath.
+### 8. Auto-compact long runs and cap Grok turns — 5–10%
 
-### 8. Cap handoff and dependency text; stop sending git progress twice — about 2–6%
+Most tokens are not the swarm prompt. They are the read, grep, and test loop **inside one** CLI process. Claude's `--autocompact` minimum is 100k tokens, so it only helps runs that have already grown large; use `auto` for worker roles. Grok's `--max-turns` (`grok.py:21-38`) caps a confused agent's loop before the 60-minute timeout (`spec.py:153`). Neither flag is set today.
 
-Steady-state this is small. It spikes when quota failover rewrites many tasks (each new agent gets a handoff, `dispatcher.py:730-732`).
+Risk: medium. Compaction can drop a path or test name the agent needed. Leave it off for the verifier, or set it high enough that a normal review fits under the threshold.
 
-- Dependency summaries are 6,000 characters **each** with no limit on how many (`prompts.py:192-196`). Cap the count (3) and lower the per-dep cap (~1,500).
-- Synthesized checkpoints embed `progress_summary` (`dispatcher.py:1049-1060`). `handoff_briefing` prints that checkpoint and then appends `progress_summary` again (`prompts.py:221-225`, `gitops.py:105-115`). Drop one.
-- `git log` and `git diff --stat` are uncapped (`gitops.py:109-115`). Cap lines.
-- Message bodies are uncapped (`prompts.py:163-166`). Cap like news (400) or checkpoints (the event already stores `summary[:2000]` at `dispatcher.py:1282`, but the prompt does not).
+### 9. Cap handoff and dependency text; stop sending git progress twice — 2–6%
 
-Risk: low. The branch is still there to read. The failure mode is a handoff that omits the one file that mattered; a capped stat that lists every path, with hunks truncated, keeps that file visible.
+Steady state this is small. It spikes when quota failover rewrites many tasks, because each new agent gets a handoff (`dispatcher.py:731-732`).
 
-### 9. Take `swarmctl status` out of the worker preamble — about 2–5%
+- Dependency summaries are 6,000 characters **each**, with no count limit (`prompts.py:195`). Cap the count at 3 and each at about 1,500 characters.
+- A synthesized checkpoint already embeds the git progress (`dispatcher.py:1049-1060`). `handoff_briefing` then appends progress again (`prompts.py:221-225`, `_handoff_briefing` at `dispatcher.py:794`). Drop one.
+- Message bodies are uncapped (`prompts.py:163-166`). Cap them like news (400 characters, `dispatcher.py:952`).
+- `git log` and `git diff --stat` are uncapped (`gitops.py:105-115`). Cap lines.
 
-`_CTL` (`prompts.py:13`) tells every agent to run `swarmctl status`. That prints the same digest the chief already has (`board.py:15`, served by `api.py` for the ctl). The output stays in the session and is replayed on every resume. Workers already receive their messages in the prompt (`prompts.py:163-166`, `dispatcher.py:718`).
+Risk: low. The branch is still there to read. The failure mode is a handoff that drops the one file that mattered; a complete stat with truncated hunks keeps every path visible.
 
-Leave `status` on the chief command list (`prompts.py:25-37`). Point workers at `swarmctl checkpoint` and `done` only.
+### 10. Take `swarmctl status` out of the worker preamble — 2–5%
 
-Risk: low. An agent that is curious about the rest of the swarm burns a digest (~1,200 tokens in the sample board, more as closed tasks hit the cap of 15). It does not need that to finish its task.
+`_CTL` (`prompts.py:10-17`) is shared by every role and includes `swarmctl status`. That prints the board digest, which the chief already has. Its output stays in the session and is replayed on resume. Workers already receive their messages in the prompt (`prompts.py:163-166`, `dispatcher.py:718`).
 
-### 10. Make the role prefix byte-stable and smaller — about 1–3%
+Leave `status` on the chief command list (`prompts.py:25-37`). Give workers `checkpoint`, `done`, and `fail` only (`_WORKER_CTL`, `:19-23`).
 
-Small in isolation, and it is what makes the cache from items 1–2 actually hit.
+Risk: low. A curious worker that wants the rest of the swarm's state can ask the chief. It does not need the digest to finish its task.
 
-- Move `spec.goal` out of `role_instructions` (`prompts.py:107`) and keep it only in the user turn (`chief_prompt` already repeats it at `:292`; `task_prompt` has the task text). Today any goal edit changes the system prefix and misses the cache for every agent.
-- Chief instructions for a 7-member team are 5,074 bytes, mostly the command catalog and delegation essay. The model can run `swarmctl --help`. Keep the five commands it must not get wrong (`done`, `fail`, `verdict`, `task create`, `project done`) and cut the rest.
-- On Claude, leave `--system-prompt-snapshot` at the default so the stable prefix is recorded once. Do not change instructions mid-session and expect a resume to see them (help text: later launches reuse the record until compact).
+## Before any change: measure
 
-Risk: low. The goal still arrives in the user message. The risk is a chief that forgets a rare subcommand; `swarmctl` with no args can print help.
+Two gaps block confirming the percentages above.
 
-## What not to bother with first
+- **Per-run usage is dropped.** `ClaudeAdapter._result` (`adapters/claude.py:82-91`) keeps `cost_usd`, `session_id`, and text. It drops the `usage` object, which the Claude result event already carries (fixture `claude.jsonl` line 8: input, cache-creation split 5m/1h, cache-read, output). Store that per run. Item 3 needs it, and so does any real measurement. Grok's fixture carries the same fields (`grok_messages.jsonl` line 5). Codex reports `usage` on its `turn.completed` event (`codex.jsonl` line 6), with cached input split out.
+- **No TTL data for non-Claude providers.** Read the cache-read and cache-write fields for Codex, Grok, and Hermes over a stall and see whether a 5-minute or 15-minute gap goes cold.
 
-- Rewriting the worker body copy. It is ~500 tokens against a ~24,000-token Hermes prefix.
-- The 5-second dispatcher loop. It does not call a model.
-- Caching the board. It is already only in the user message, which is the volatile side of the prefix. The bug is the goal living in the **system** side.
-- `--bare` on Claude, for the auth reason above.
-
-## How to remeasure
-
-Injected text, no API call:
+Injected text, no model call:
 
 ```bash
-PYTHONPATH=server /path/to/server/.venv/bin/python - << 'PY'
+PYTHONPATH=server server/.venv/bin/python - <<'PY'
 from swarm.spec import ProjectSpec
 from swarm import prompts
 spec = ProjectSpec.from_yaml(open("docs/example.swarm.yaml").read())
-text = prompts.role_instructions(spec, "chief", "chief", "demo.chief-1")
-print(len(text.encode()))
+print(len(prompts.role_instructions(spec, "chief", "chief", "demo.chief").encode()))
 PY
 ```
 
-Harness prefix, no API call: `hermes prompt-size --json`, `grok inspect --json` (count `skills`, sum description lengths, list `mcpServers`). Do not run `claude -p` or `codex exec` just to count; those spend the window this audit is trying to save.
+Harness prefix, no model call: `hermes prompt-size --json`, `grok inspect --json` (count skills and sum description lengths; list `mcpServers`). Do not run `claude -p` or `codex exec` to count. Those spend the window this audit is trying to save.
+
+## What not to bother with first
+
+- Rewriting the worker body copy. It is about 500 tokens against a 20k+ fixed prefix.
+- The 5-second dispatcher loop. It does not call a model.
+- Caching the board. It is already in the user message, so it is the volatile side. The real problem is the goal and agent id in the **system** side (item 2).
+- `--bare` on Claude, for the auth reason above.
 
 ## Sources
 
-- This repo: `server/swarm/prompts.py`, `dispatcher.py`, `runner.py`, `adapters/*.py`, `spec.py`, `board.py`, `gitops.py`, `config.py`, `docs/example.swarm.yaml`.
-- Installed CLIs on this machine: `claude --help`, `codex exec --help`, `grok --help`, `grok inspect --json`, `agy --help`, `pi --help`, `hermes prompt-size --json`, `hermes --help`.
-- [Claude Code usage limits](https://limitcast.dev/blog/claude-code-usage-limits/) (cache-read vs new-token weight, one account).
-- [Claude Code prompt caching](https://www.requesty.ai/blog/claude-code-prompt-caching) (1-hour subscription cache, 5-minute subagent cache).
-- [Headless MCP token blowups and `--strict-mcp-config`](https://verboo.ai/en/blog/claude-code-print-mcp-tokens).
-- Anthropic help center, [how usage limits work](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) (5-hour and weekly windows are shared across Claude surfaces; length and model both count).
+- This repo: `server/swarm/prompts.py`, `dispatcher.py`, `runner.py`, `adapters/*.py`, `spec.py`, `board.py`, `gitops.py`, `config.py`, `docs/example.swarm.yaml`, `server/tests/fixtures/`.
+- Installed CLIs on this machine: `claude --help`, `codex exec --help`, `grok --help`, `pi --help`, `hermes --help`, `grok inspect --json` and `hermes prompt-size --json` (earlier run, not re-run here).
+- [Claude prompt caching docs](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) (default 5-minute TTL, 1-hour option, 0.1× read, 1.25× and 2× writes).
+- [Claude Code usage limits](https://limitcast.dev/blog/claude-code-usage-limits/) (cache-read weight vs fresh tokens, one account; indicative only).
+- [Headless MCP token blowups and `--strict-mcp-config`](https://verboo.ai/en/blog/claude-code-print-mcp-tokens) (third-party, not verified here).
+- [Claude usage and length limits](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) (5-hour and weekly windows are shared across Claude surfaces).
