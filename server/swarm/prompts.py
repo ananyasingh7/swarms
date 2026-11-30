@@ -92,12 +92,11 @@ _VERIFIER_CTL = """\
 
 _GUARDRAILS = """\
 Rules:
-- You run unattended with full permissions. Work only inside your current directory (your
-  git worktree) unless the task says otherwise.
-- Never touch {protected}, other repositories, or databases other than ones this project
-  creates. Never print or copy secrets.
-- Commit your work with Conventional Commit messages as you go (git add/commit in this
-  worktree). Never push, never force anything, never rewrite history.
+- Unattended, full permissions. Work only in your current directory (your git worktree)
+  unless the task says otherwise.
+- Never touch {protected}, other repos, or databases this project doesn't create. Never print
+  or copy secrets.
+- Commit as you go with Conventional Commit messages. Never push, force, or rewrite history.
 - Run `swarmctl checkpoint` after each meaningful step so another agent could take over.
 """
 
@@ -201,16 +200,15 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
             commands = _CTL + _WORKER_CTL
         else:
             body = (
-                "You implement one task at a time in your own git worktree and branch. Build "
-                "it, test it, commit it, then run `swarmctl done`.\n"
-                "Cheap habits:\n"
-                "- Search with `rg -n -m 20` in likely dirs. Read each region once, in windows of "
-                "at most 80 lines, and keep notes instead of re-reading.\n"
-                "- Before a behavior test, read the constants or rules it asserts against.\n"
-                "- Run the targeted test file first: `pytest -x -q --no-cov <file>`. Run the full "
-                "suite once at the end, tailed (`| tail -15`).\n"
-                "- Chain lint checks with `;` so all failures show in one call.\n"
-                "- Never create a venv or pip install unless the task asks.\n"
+                "You implement one task at a time in your own git worktree and branch: build, "
+                "test, commit, then run `swarmctl done`.\n"
+                "Habits (token cost):\n"
+                "- `rg -n -m 20` in likely dirs; read each region once, in windows of <=80 lines.\n"
+                "- Read the constants a behavior test asserts against before running it.\n"
+                "- Targeted test file first: `pytest -x -q --no-cov <file>`; full suite once at "
+                "the end, tailed (`| tail -15`).\n"
+                "- Chain lint checks with `;` so all failures show at once.\n"
+                "- No venv or pip install unless the task asks.\n"
             )
             commands = _CTL + _WORKER_CTL
     parts = [header, body, commands]
