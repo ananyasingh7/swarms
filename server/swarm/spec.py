@@ -207,6 +207,14 @@ class Policy(BaseModel):
     daily_budget_usd: dict[str, float] = {}
     merge: MergeMode = MergeMode.AUTO
     checks: list[str] = []
+    # Shell commands run once in a brand-new task worktree, before its agent starts (dependency
+    # install, venv link). Output is recorded as a `worktree_setup` event. A failure is logged
+    # and the agent still starts; the commands after the failed one are skipped.
+    worktree_setup: list[str] = []
+    worktree_setup_timeout_minutes: float = Field(default=10, gt=0)
+    # Exact test and lint commands the worker and verifier should run. Advertised to them in
+    # their instructions as one `Checks:` line; merge gating still uses `checks` above.
+    check_commands: list[str] = []
     # Run each CLI without the user's skills, MCP servers, plugins, and memory.
     # Turn off for a project whose agents need house skills or MCP tools.
     isolate_harness: bool = True
@@ -241,6 +249,13 @@ class Policy(BaseModel):
     @classmethod
     def _autocompact(cls, value: str | int) -> str:
         return _check_autocompact(value)
+
+    @field_validator("worktree_setup", "check_commands")
+    @classmethod
+    def _commands(cls, value: list[str]) -> list[str]:
+        if any(not command.strip() for command in value):
+            raise ValueError("commands must be non-empty shell strings")
+        return [command.strip() for command in value]
 
     def autocompact_for(self, review: bool) -> str | None:
         """The RunSpec value for a run: None leaves the CLI default."""
