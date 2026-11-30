@@ -11,6 +11,20 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 HARNESSES = ("claude", "codex", "opencode", "pi", "hermes", "grok", "agy", "fake")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+# Reasoning effort per tier: reasoning tokens are billed as output, the priciest tokens.
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+TIER_EFFORT = {"cheap": "low", "standard": "low", "strong": "medium", "frontier": "high"}
+
+
+def effort_for(tier: str, kind: RoleKind, override: str | None = None) -> str:
+    """The reasoning effort for a run. An explicit `effort:` in swarm.yaml wins. Otherwise the
+    tier decides, and chiefs and verifiers never drop below medium: they judge other work."""
+    if override:
+        return override
+    effort = TIER_EFFORT.get(tier, "medium")
+    if kind in (RoleKind.CHIEF, RoleKind.VERIFIER) and effort == "low":
+        return "medium"
+    return effort
 
 
 class RoleKind(StrEnum):
@@ -56,6 +70,12 @@ class Target(BaseModel):
         return f"{self.harness}:{self.model}" if self.model else self.harness
 
 
+def _check_effort(value: str | None) -> str | None:
+    if value is not None and value not in EFFORT_LEVELS:
+        raise ValueError(f"effort {value!r} must be one of {EFFORT_LEVELS}")
+    return value
+
+
 def _parse_targets(values: list) -> list[Target]:
     return [Target.parse(value) for value in values]
 
@@ -68,6 +88,8 @@ class RoleSpec(Target):
     fallback: list[Target] = []
     # cheap | standard | strong | frontier; defaults to the catalog's ranking of the model.
     tier: str | None = None
+    # Reasoning effort override; unset means the tier's effort (see effort_for).
+    effort: str | None = None
 
     @field_validator("tier")
     @classmethod
@@ -77,6 +99,11 @@ class RoleSpec(Target):
         if value is not None and value not in TIERS:
             raise ValueError(f"tier {value!r} must be one of {TIERS}")
         return value
+
+    @field_validator("effort")
+    @classmethod
+    def _effort(cls, value: str | None) -> str | None:
+        return _check_effort(value)
 
     @model_validator(mode="after")
     def _default_tier(self) -> RoleSpec:
@@ -126,6 +153,7 @@ def _team_to_roles(team: list) -> list[dict]:
 class ChiefSpec(Target):
     instructions: str = ""
     fallback: list[Target] = []
+    effort: str | None = None
     # How often the chief wakes with nothing new, to re-plan and check on stragglers.
     heartbeat_minutes: float = Field(default=10, gt=0)
     # Turns before the chief starts a fresh session (its history is re-read every turn).
@@ -138,6 +166,11 @@ class ChiefSpec(Target):
     @classmethod
     def _fallback(cls, value: list) -> list[Target]:
         return _parse_targets(value or [])
+
+    @field_validator("effort")
+    @classmethod
+    def _effort(cls, value: str | None) -> str | None:
+        return _check_effort(value)
 
 
 class Policy(BaseModel):

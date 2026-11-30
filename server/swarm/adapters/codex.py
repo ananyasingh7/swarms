@@ -113,10 +113,17 @@ class CodexAdapter(HarnessAdapter):
         if spec.isolate:
             argv.append("--ignore-user-config")
             for key, value in self.kept.items():
-                if not (key == "model" and spec.model):
-                    argv += config_override(key, value)
+                # An explicit role model or effort wins over the user's defaults.
+                overridden = (key == "model" and spec.model) or (
+                    key == "model_reasoning_effort" and spec.effort
+                )
+                if overridden:
+                    continue
+                argv += config_override(key, value)
             if spec.web_search:
                 argv += config_override("web_search", "live")
+        if spec.effort:
+            argv += config_override("model_reasoning_effort", spec.effort)
         if spec.model:
             argv += ["-m", spec.model]
         argv.append(self.compose_prompt(spec))

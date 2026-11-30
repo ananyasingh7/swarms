@@ -308,3 +308,82 @@ def test_codex_without_a_config_file_still_isolates(tmp_path):
 
     argv = CodexAdapter(tmp_path / "sessions").build_command(spec(tmp_path))
     assert "--ignore-user-config" in argv and "-c" not in argv
+
+
+@pytest.mark.parametrize(
+    ("harness", "flag", "value"),
+    [
+        ("claude", "--effort", "low"),
+        ("grok", "--reasoning-effort", "high"),
+    ],
+)
+def test_effort_flag_is_passed_when_set(registry, tmp_path, harness, flag, value):
+    argv = registry[harness].build_command(spec(tmp_path, effort=value))
+    assert argv[argv.index(flag) + 1] == value
+    # Effort is not isolation: it applies even with the user's config left alone.
+    plain = registry[harness].build_command(spec(tmp_path, effort=value, isolate=False))
+    assert plain[plain.index(flag) + 1] == value
+
+
+@pytest.mark.parametrize("harness", ["claude", "grok", "codex"])
+def test_no_effort_flag_leaves_the_cli_default(registry, tmp_path, harness):
+    argv = registry[harness].build_command(spec(tmp_path))
+    assert "--effort" not in argv and "--reasoning-effort" not in argv
+    assert not any("model_reasoning_effort" in part for part in argv)
+
+
+def test_codex_effort_overrides_the_users_default(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    (tmp_path / "config.toml").write_text('model_reasoning_effort = "medium"\n')
+    adapter = CodexAdapter(tmp_path / "sessions")
+    argv = adapter.build_command(spec(tmp_path, effort="low"))
+    efforts = [
+        argv[i + 1] for i, part in enumerate(argv) if part == "-c" and "reasoning" in argv[i + 1]
+    ]
+    assert efforts == ['model_reasoning_effort="low"']
+    resumed = adapter.build_command(spec(tmp_path, resume_session="t1", effort="high"))
+    assert 'model_reasoning_effort="high"' in resumed and resumed[:3] == ["codex", "exec", "resume"]
+
+
+def test_codex_effort_without_isolation_still_applies(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    argv = CodexAdapter(tmp_path / "sessions").build_command(
+        spec(tmp_path, effort="medium", isolate=False)
+    )
+    assert 'model_reasoning_effort="medium"' in argv
+
+
+def test_tier_effort_mapping_and_chief_verifier_floor():
+    from swarm.spec import RoleKind, effort_for
+
+    assert [
+        effort_for(t, RoleKind.WORKER) for t in ("cheap", "standard", "strong", "frontier")
+    ] == [
+        "low",
+        "low",
+        "medium",
+        "high",
+    ]
+    # Chiefs and verifiers judge other work, so they keep at least medium.
+    assert effort_for("cheap", RoleKind.CHIEF) == "medium"
+    assert effort_for("standard", RoleKind.VERIFIER) == "medium"
+    assert effort_for("frontier", RoleKind.VERIFIER) == "high"
+    # An explicit override wins over both the tier and the floor.
+    assert effort_for("frontier", RoleKind.WORKER, "xhigh") == "xhigh"
+    assert effort_for("cheap", RoleKind.VERIFIER, "low") == "low"
+
+
+def test_role_and_chief_effort_are_validated_from_yaml():
+    from pydantic import ValidationError
+
+    from swarm.spec import ChiefSpec, RoleSpec
+
+    assert RoleSpec(name="qa", harness="claude", tier="cheap", effort="high").effort == "high"
+    assert RoleSpec(name="qa", harness="claude").effort is None
+    assert ChiefSpec(harness="claude", effort="medium").effort == "medium"
+    with pytest.raises(ValidationError):
+        RoleSpec(name="qa", harness="claude", effort="ludicrous")
+    with pytest.raises(ValidationError):
+        ChiefSpec(harness="claude", effort="ludicrous")
