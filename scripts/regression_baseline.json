@@ -6,9 +6,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3261,
-        "output": 11,
-        "total": 3272
+        "input": 2263,
+        "output": 7,
+        "total": 2270
       },
       "turns": 1
     },
@@ -18,9 +18,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3431,
+        "input": 3390,
         "output": 11,
-        "total": 3442
+        "total": 3401
       },
       "turns": 1
     },
@@ -30,9 +30,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 4274,
+        "input": 4224,
         "output": 15,
-        "total": 4289
+        "total": 4239
       },
       "turns": 1
     },
@@ -42,9 +42,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3278,
-        "output": 11,
-        "total": 3289
+        "input": 2269,
+        "output": 7,
+        "total": 2276
       },
       "turns": 1
     }
@@ -92,9 +92,9 @@
     "tokens": {
       "cache_write": 0,
       "cached": 0,
-      "input": 14244,
-      "output": 48,
-      "total": 14292
+      "input": 12146,
+      "output": 40,
+      "total": 12186
     },
     "turns": 4
   }
