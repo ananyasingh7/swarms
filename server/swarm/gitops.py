@@ -148,13 +148,20 @@ async def diff_excerpt(
     if not diff:
         return "(empty diff)"
     lines = diff.splitlines()
+    by_lines = "\n".join(lines[:max_lines])
+    kept = by_lines
+    if len(kept) > max_chars:
+        # Cut at the last whole line that fits; a single line longer than the cap is cut hard.
+        line_end = kept.rfind("\n", 0, max_chars + 1)
+        kept = kept[:line_end] if line_end > 0 else kept[:max_chars]
+    notes = []
     if len(lines) > max_lines:
-        kept = "\n".join(lines[:max_lines])
-        return f"{kept}\n[diff truncated: {len(lines) - max_lines} more lines not shown]"
-    if len(diff) > max_chars:
-        cut_chars = len(diff) - max_chars
-        return f"{diff[:max_chars]}\n[diff truncated: {cut_chars} more characters not shown]"
-    return diff
+        notes.append(f"{len(lines) - max_lines} more lines")
+    if len(kept) < len(by_lines):
+        notes.append(f"{len(by_lines) - len(kept)} more characters")
+    if not notes:
+        return kept
+    return f"{kept}\n[diff truncated: {' and '.join(notes)} not shown]"
 
 
 async def commits_ahead(path: Path, base: str) -> int:

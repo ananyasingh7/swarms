@@ -74,6 +74,29 @@ async def test_one_huge_line_is_clipped_by_characters_and_marked(tmp_path):
     assert len(diff) < 1200
 
 
+async def test_many_long_lines_respect_the_character_cap_at_a_line_boundary(tmp_path):
+    # 399 lines is under the line cap, so only the character cap can cut this diff.
+    body = "".join("x" * 1000 + "\n" for _ in range(399))
+    repo = branch_with_files(tmp_path, {"long.txt": body})
+    excerpt = await gitops.diff_excerpt(repo, "main", max_chars=40_000)
+    marker = excerpt.rsplit("\n", 1)[-1]
+    assert marker.startswith("[diff truncated: ") and marker.endswith(" more characters not shown]")
+    assert len(excerpt) <= 40_000 + len(marker) + 1
+    content = [line for line in excerpt.splitlines() if line.startswith("+") and line[1] != "+"]
+    assert content and all(line == "+" + "x" * 1000 for line in content)
+
+
+async def test_both_caps_apply_and_both_cuts_are_marked(tmp_path):
+    body = "".join("x" * 1000 + "\n" for _ in range(1000))
+    repo = branch_with_files(tmp_path, {"many.txt": body})
+    excerpt = await gitops.diff_excerpt(repo, "main", max_lines=400, max_chars=40_000)
+    marker = excerpt.rsplit("\n", 1)[-1]
+    assert marker.startswith("[diff truncated: ") and "more lines and " in marker
+    assert marker.endswith(" more characters not shown]")
+    assert len(excerpt) <= 40_000 + len(marker) + 1
+    assert len([line for line in excerpt.splitlines() if line.startswith("+")]) < 400
+
+
 async def test_missing_worktree_has_a_plain_placeholder(tmp_path):
     assert await gitops.diff_excerpt(tmp_path / "absent", "main") == "(no worktree yet)"
 
