@@ -746,11 +746,13 @@ class Dispatcher:
             prompt = prompts.verdict_nudge(original)
         elif original:
             progress = await gitops.progress_summary(path, spec.base_branch)
+            diff = await gitops.diff_excerpt(path, spec.base_branch)
             prompt = prompts.review_prompt(
                 original,
                 spec.base_branch,
                 branch,
                 progress,
+                diff,
                 agent_id=agent["id"],
                 goal=spec.goal,
             )

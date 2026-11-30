@@ -25,6 +25,8 @@ def _load_bench():
         "regression_bench", SCRIPTS / "regression_bench.py"
     )
     module = importlib.util.module_from_spec(spec)
+    # Dataclasses look up the defining module by name, so it must be registered first.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -108,7 +110,9 @@ def test_task_prompt_keeps_its_required_fields():
         "description": "Use a + b.",
         "review_notes": None,
     }
-    text = prompts.task_prompt(task, "/w/t", "swarm/t_0000beef", "main", [], None, False, [])
+    text = prompts.task_prompt(
+        task, "/w/t", "swarm/t_0000beef", "main", [], None, False, [], agent_id="a", goal="g"
+    )
     assert "Task t_0000beef: Fix add()" in text
     assert "Use a + b." in text
     assert "Worktree: /w/t (branch swarm/t_0000beef, based on main)." in text
@@ -120,11 +124,15 @@ def test_task_prompt_keeps_its_required_fields():
         git_progress="1 commit ahead",
         reason="rate_limited",
     )
-    resumed = prompts.task_prompt(task, "/w/t", "b", "main", [], handoff, False, [])
+    resumed = prompts.task_prompt(
+        task, "/w/t", "b", "main", [], handoff, False, [], agent_id="a", goal="g"
+    )
     assert "## Handoff" in resumed and "because: rate_limited." in resumed
 
     rejected = {**task, "review_notes": "rename the file"}
-    retry = prompts.task_prompt(rejected, "/w/t", "b", "main", [], None, False, [])
+    retry = prompts.task_prompt(
+        rejected, "/w/t", "b", "main", [], None, False, [], agent_id="a", goal="g"
+    )
     assert "A reviewer rejected the previous attempt:\nrename the file" in retry
 
 
@@ -135,10 +143,19 @@ def test_review_prompt_keeps_its_required_fields():
         "description": "Use a + b.",
         "summary": "ok",
     }
-    text = prompts.review_prompt(original, "main", "swarm/t_0000beef", "1 commit ahead")
+    text = prompts.review_prompt(
+        original,
+        "main",
+        "swarm/t_0000beef",
+        "1 commit ahead",
+        "+return a + b",
+        agent_id="a",
+        goal="g",
+    )
     assert "Review task t_0000beef: Fix add()" in text
     assert "Original task description:\nUse a + b." in text
     assert "Author's summary:\nok" in text
+    assert "+return a + b" in text
     assert "git diff main...HEAD" in text
     assert 'swarmctl verdict approve --notes "..."' in text
     assert 'swarmctl verdict reject --notes "..."' in text

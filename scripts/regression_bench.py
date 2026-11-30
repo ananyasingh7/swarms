@@ -426,15 +426,9 @@ def prompt_samples() -> dict[str, str]:
     prompts._protected_paths = lambda: "~/swarm, ~/swarm-data"
     try:
         return {
-            "instructions.builder": prompts.role_instructions(
-                spec, "builder", RoleKind.WORKER, "bench.builder-1"
-            ),
-            "instructions.verifier": prompts.role_instructions(
-                spec, "verify", RoleKind.VERIFIER, "bench.verify-1"
-            ),
-            "instructions.chief": prompts.role_instructions(
-                spec, "chief", RoleKind.CHIEF, "bench.chief-1"
-            ),
+            "instructions.builder": prompts.role_instructions(spec, "builder", RoleKind.WORKER),
+            "instructions.verifier": prompts.role_instructions(spec, "verify", RoleKind.VERIFIER),
+            "instructions.chief": prompts.role_instructions(spec, "chief", RoleKind.CHIEF),
             "task.fresh": prompts.task_prompt(
                 task,
                 "/bench/worktrees/t_0000beef",
@@ -444,6 +438,8 @@ def prompt_samples() -> dict[str, str]:
                 None,
                 False,
                 [],
+                agent_id="bench.builder-1",
+                goal=spec.goal,
             ),
             "task.handoff": prompts.task_prompt(
                 task,
@@ -454,9 +450,30 @@ def prompt_samples() -> dict[str, str]:
                 handoff,
                 False,
                 [],
+                agent_id="bench.builder-1",
+                goal=spec.goal,
             ),
-            "task.continue": prompts.task_prompt(task, "", "", "main", [], None, True, None),
-            "review": prompts.review_prompt(original, "main", "swarm/t_0000beef", git_progress),
+            "task.continue": prompts.task_prompt(
+                task,
+                "",
+                "",
+                "main",
+                [],
+                None,
+                True,
+                None,
+                agent_id="bench.builder-1",
+                goal=spec.goal,
+            ),
+            "review": prompts.review_prompt(
+                original,
+                "main",
+                "swarm/t_0000beef",
+                git_progress,
+                "diff --git a/calc.py b/calc.py\n-return a - b\n+return a + b",
+                agent_id="bench.verify-1",
+                goal="bench goal",
+            ),
             "verdict_nudge": prompts.verdict_nudge(original),
         }
     finally:

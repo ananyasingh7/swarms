@@ -6,9 +6,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3020,
+        "input": 3140,
         "output": 11,
-        "total": 3031
+        "total": 3151
       },
       "turns": 1
     },
@@ -18,9 +18,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3214,
+        "input": 3311,
         "output": 11,
-        "total": 3225
+        "total": 3322
       },
       "turns": 1
     },
@@ -30,9 +30,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 4043,
+        "input": 4153,
         "output": 15,
-        "total": 4058
+        "total": 4168
       },
       "turns": 1
     },
@@ -42,9 +42,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3043,
+        "input": 3157,
         "output": 11,
-        "total": 3054
+        "total": 3168
       },
       "turns": 1
     }
@@ -52,32 +52,32 @@
   "mode": "fake",
   "prompts": {
     "instructions.builder": {
-      "bytes": 1563,
-      "sha256": "65680b3c2fa09259a48d1cfe20d6f515c464737fc5bc0a128acf369d4f1ef9d1"
+      "bytes": 1500,
+      "sha256": "3b9b26928cab0b3d582e07750c4ac29b9bce7f3e61f6dad97f4531d449a3d2bc"
     },
     "instructions.chief": {
-      "bytes": 2882,
-      "sha256": "9c2ae6d71ba38f34f59aaa16dbd5ff037f8d33fc9fb8ffec52acb2ed11e7abcd"
+      "bytes": 2879,
+      "sha256": "f90e517eb0cdeb42c215dcf7685f379e8f2c7b3b0b0f493e60ae0f0c70e0f4fd"
     },
     "instructions.verifier": {
-      "bytes": 1644,
-      "sha256": "aac1f35fd093be5fdc3db219293c326315e3cd2f2a81846963209459ed9d33da"
+      "bytes": 1582,
+      "sha256": "bcef06190afbf7d182c5ca1f54676f0863cb11f56be93464a64365aad674d556"
     },
     "review": {
-      "bytes": 464,
-      "sha256": "c52e1a16defcdb3fabbcd7166c36470a6e942d8cfd450f62b99a22bd38a60b83"
+      "bytes": 693,
+      "sha256": "c151d2cf05a59cc2d556405a18b677fb1e128dd68163a05186662e8ed8dff598"
     },
     "task.continue": {
-      "bytes": 192,
-      "sha256": "b4f6ef5146da23e6d83342306ef0bb5000cceddb4a1f4aac8f8a4a7fd49cde49"
+      "bytes": 217,
+      "sha256": "fc09ff8eff55c88cd6cfec18430e245e83d9cd666027a99a5f50ecb4ef790068"
     },
     "task.fresh": {
-      "bytes": 164,
-      "sha256": "092a3cd04e0113ad55679ac0f9470aeca07acc875a40f79354fdd98199f41c2a"
+      "bytes": 215,
+      "sha256": "cd9dafdf5ef5d0c32a6bb349947173a47cba051e526b00c8b3365a16426bd543"
     },
     "task.handoff": {
-      "bytes": 547,
-      "sha256": "cf1414ce453234a9435d6a64c53b92f71f5153600631fe5cae6a3a8ec07fcb8a"
+      "bytes": 598,
+      "sha256": "874c674d30be3ae71880221e8a40b5bb92751d1a96aa20564b5d30f036867857"
     },
     "verdict_nudge": {
       "bytes": 385,
@@ -92,9 +92,9 @@
     "tokens": {
       "cache_write": 0,
       "cached": 0,
-      "input": 13320,
+      "input": 13761,
       "output": 48,
-      "total": 13368
+      "total": 13809
     },
     "turns": 4
   }
