@@ -47,6 +47,8 @@ class ClaudeAdapter(HarnessAdapter):
             argv += ISOLATION_FLAGS
         if spec.model:
             argv += ["--model", spec.model]
+        if spec.effort:
+            argv += ["--effort", spec.effort]
         if spec.resume_session:
             argv += ["--resume", spec.resume_session]
         if spec.instructions:
