@@ -1,6 +1,7 @@
-# ABOUTME: Pins the board digest caps: only the last CLOSED_SHOWN closed tasks appear,
-# ABOUTME: each with at most CLOSED_NOTE_CHARS characters of note.
+# ABOUTME: Pins the board digest: caps on closed tasks, idle agents collapsed to one line,
+# ABOUTME: healthy quota omitted, and every actionable item (unassigned, failed, quota) kept.
 from swarm import board
+from swarm.quota import AccountHealth
 
 
 def _task(i: int, status: str = "done", summary: str = "") -> dict:
@@ -24,8 +25,8 @@ def _digest(tasks: list[dict]) -> str:
 
 
 def test_constants_match_spec():
-    assert board.CLOSED_SHOWN == 6
-    assert board.CLOSED_NOTE_CHARS == 100
+    assert board.CLOSED_SHOWN == 4
+    assert board.CLOSED_NOTE_CHARS == 80
 
 
 def test_only_last_closed_tasks_shown():
@@ -33,9 +34,9 @@ def test_only_last_closed_tasks_shown():
     text = _digest(tasks)
     shown = [line for line in text.splitlines() if line.startswith("- t_")]
     assert len(shown) == board.CLOSED_SHOWN
-    assert shown[0].startswith("- t_014 ")
+    assert shown[0].startswith("- t_016 ")
     assert shown[-1].startswith("- t_019 ")
-    assert "t_013" not in text
+    assert "t_015" not in text
 
 
 def test_closed_note_truncated_to_cap():
@@ -51,3 +52,63 @@ def test_open_tasks_unaffected_by_closed_cap():
     tasks = [_task(i) for i in range(10)] + [open_task]
     text = _digest(tasks)
     assert "- t_099 [running]" in text
+
+
+def _agent(i: int, status: str = "idle", **extra) -> dict:
+    row = {
+        "id": f"demo.w-{i}",
+        "kind": "work",
+        "role": "dev",
+        "status": status,
+        "harness": "claude",
+        "model": "sonnet",
+        "provider": None,
+        "swap_reason": None,
+    }
+    row.update(extra)
+    return row
+
+
+def test_idle_agents_collapse_into_one_line():
+    agents = [_agent(i) for i in range(5)]
+    text = board.digest(agents, [], {}, lambda _a: "acct", [])
+    agent_lines = text.split("\n\nTasks:")[0].splitlines()[1:]
+    assert len(agent_lines) == 1
+    assert agent_lines[0].startswith("- idle (5): ")
+    assert "demo.w-4 role=dev claude:sonnet" in agent_lines[0]
+
+
+def test_busy_agent_keeps_its_own_line():
+    agents = [_agent(1), _agent(2, status="running")]
+    runs = [{"agent_id": "demo.w-2", "task_id": "t_9", "kind": "work"}]
+    text = board.digest(agents, [], {}, lambda _a: "acct", runs)
+    assert "quota=" not in text  # healthy accounts carry no quota text
+    assert "- demo.w-2 role=dev claude:sonnet running working on t_9" in text
+    assert "- idle (1): demo.w-1 " in text
+
+
+def test_healthy_quota_is_omitted_but_alerts_are_kept():
+    agents = [_agent(1, status="running"), _agent(2, status="running")]
+    health = {
+        "ok": AccountHealth("ok", "healthy", 12.0, None, ""),
+        "spent": AccountHealth("spent", "exhausted", 100.0, None, "out"),
+    }
+    accounts = {"demo.w-1": "ok", "demo.w-2": "spent"}
+    text = board.digest(agents, [], health, lambda a: accounts[a["id"]], [])
+    assert "quota=ok" not in text
+    assert "12%" not in text
+    assert "quota=spent exhausted 100%" in text
+
+
+def test_unassigned_open_task_is_kept():
+    task = _task(1, status="ready")
+    task["assignee"] = None
+    text = _digest([task])
+    assert "UNASSIGNED (assign it)" in text
+
+
+def test_failed_task_kept_past_closed_cap():
+    tasks = [_task(0, status="failed", summary="boom")] + [_task(i) for i in range(1, 8)]
+    text = _digest(tasks)
+    assert "- t_000 [failed] 'title 0' boom" in text
+    assert "t_001" not in text
