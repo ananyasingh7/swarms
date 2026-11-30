@@ -710,6 +710,15 @@ class Store:
             )
         )
 
+    async def latest_project_checkpoint(self, project_id: str) -> dict | None:
+        return _row(
+            await self.pool.fetchrow(
+                "SELECT c.* FROM checkpoints c JOIN tasks t ON t.id = c.task_id "
+                "WHERE t.project_id=$1 ORDER BY c.id DESC LIMIT 1",
+                project_id,
+            )
+        )
+
     async def list_checkpoints(self, task_id: str) -> list[dict]:
         return _rows(
             await self.pool.fetch("SELECT * FROM checkpoints WHERE task_id=$1 ORDER BY id", task_id)
