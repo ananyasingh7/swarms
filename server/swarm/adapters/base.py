@@ -144,6 +144,9 @@ class RunSpec:
     max_turns: int | None = None
     # Nested subagents start a fresh context and reread the repo; the swarm already fans out.
     subagents: bool = False
+    # Characters of one Bash tool result kept inline; longer output is cut. Every tool result is
+    # re-read on each later turn, so this bounds that cost. None leaves the CLI's own default.
+    bash_output_max_chars: int | None = None
 
 
 def from_epoch(value: float | int | None) -> datetime | None:

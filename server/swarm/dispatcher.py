@@ -395,11 +395,12 @@ class Dispatcher:
     @staticmethod
     def harness_limits(policy: Policy, review: bool) -> dict:
         """Per-run token guards from policy: Claude auto-compaction (workers compact, reviews
-        effectively never do), Grok's turn cap, and no nested subagents."""
+        effectively never do), Grok's turn cap, no nested subagents, and the Bash output cap."""
         return {
             "autocompact": policy.autocompact_for(review),
             "max_turns": policy.max_agent_turns or None,
             "subagents": policy.allow_subagents,
+            "bash_output_max_chars": policy.bash_output_max_chars or None,
         }
 
     def _pick_agent(
