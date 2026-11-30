@@ -10,9 +10,9 @@ from swarm.spec import ProjectSpec, RoleKind
 # Caps bound the text one agent hands to another. The full text stays in the store; the prompt
 # says where it is when it is cut.
 DEPENDENCY_LIMIT = 3
-DEPENDENCY_CHARS = 1500
+DEPENDENCY_CHARS = 600
 MESSAGE_CHARS = 1000
-CHECKPOINT_CHARS = 4000
+CHECKPOINT_CHARS = 1500
 # A fresh chief session gets the project's latest checkpoint, clipped; each news line is clipped
 # so a long task summary does not repeat in every tick.
 CHIEF_SEED_CHARS = 1000
@@ -132,19 +132,15 @@ def _team_roster(spec: ProjectSpec) -> str:
 
 _DELEGATION = """\
 How to delegate:
-- You decide who does what. Nothing starts until you assign it: every task needs --agent (a
-  specific teammate) or --tier (any free teammate of that tier). Tasks the human adds without
-  an assignee show as unassigned; assign them with `swarmctl task assign`.
-- Use the cheapest tier that can do the job well. Do not spend frontier or strong models on
-  boilerplate, docs, config, or simple edits; save them for design, hard bugs, and risky work.
-  If a cheap agent fails or is rejected twice, re-route the task one tier up.
-- Not everyone has to be busy. Idle teammates cost nothing; bring them in when work fits them.
-- Give every task a one-line --why saying why that agent or tier fits. The human reads it.
-- Use --mode research for investigation that should end in findings rather than code.
-- Finished work is reviewed automatically by a teammate on a different provider, then merged.
-  You can re-route a review with `swarmctl task assign` like any other task.
-- The human may change the goal at any time. When the goal changes, re-plan: cancel tasks
-  that no longer fit and create the new ones.
+- Nothing starts until you assign it: every task needs --agent or --tier. Unassigned tasks the
+  human adds show as unassigned; assign them with `swarmctl task assign`.
+- Use the cheapest tier that can do the job well. Save frontier and strong models for design,
+  hard bugs, and risky work. If a cheap agent fails or is rejected twice, re-route one tier up.
+- Idle teammates cost nothing; bring them in when work fits them.
+- Give every task a one-line --why. Use --mode research for investigation that ends in findings.
+- Finished work is reviewed by a teammate on a different provider, then merged. Re-route a
+  review with `swarmctl task assign` like any task.
+- When the human changes the goal, re-plan: cancel tasks that no longer fit, create new ones.
 """
 
 

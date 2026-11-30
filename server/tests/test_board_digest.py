@@ -112,3 +112,25 @@ def test_failed_task_kept_past_closed_cap():
     text = _digest(tasks)
     assert "- t_000 [failed] 'title 0' boom" in text
     assert "t_001" not in text
+
+
+def test_open_tasks_capped_with_more_count():
+    tasks = [_task(i, status="ready") for i in range(40)]
+    text = _digest(tasks)
+    shown = [line for line in text.splitlines() if line.startswith("- t_") and "[ready]" in line]
+    assert len(shown) == board.OPEN_SHOWN
+    assert "- +10 more open (10 ready)" in text
+    assert "t_039" not in text
+
+
+def test_running_and_ready_listed_before_review():
+    tasks = [_task(i, status="review") for i in range(35)] + [
+        _task(100, status="running"),
+        _task(101, status="ready"),
+    ]
+    text = _digest(tasks)
+    assert "- t_100 [running]" in text
+    assert "- t_101 [ready]" in text
+    assert "t_000 [review]" in text
+    assert "t_034" not in text
+    assert "- +7 more open (7 review)" in text

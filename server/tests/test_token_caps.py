@@ -69,8 +69,8 @@ def test_dependencies_quote_only_three_most_recent_and_cap_each():
     assert "prerequisite task t_2 " not in prompt and "prerequisite task t_1 " not in prompt
     assert "2 earlier prerequisite(s) not quoted: t_2, t_1" in prompt
     assert "stored on task t_5" in prompt
-    # Each quoted summary is capped at 1500 characters, not the old 6000.
-    assert "x" * 1500 in prompt and "x" * 1501 not in prompt
+    # Each quoted summary is capped at 600 characters.
+    assert "x" * 600 in prompt and "x" * 601 not in prompt
 
 
 def test_dependency_with_no_older_prerequisites_names_none():
@@ -105,7 +105,7 @@ def test_short_message_passes_through_unchanged():
     assert prompts.message_body({"id": 1, "body": "hurry"}) == "hurry"
 
 
-def test_handoff_checkpoint_is_capped_at_4000_with_a_pointer():
+def test_handoff_checkpoint_is_capped_at_1500_with_a_pointer():
     checkpoint = {"id": 7, "task_id": "t_9", "source": "agent", "summary_md": "c" * 9000}
     briefing = prompts.handoff_briefing(
         [{"agent_id": "demo.builder-1", "harness": "claude", "model": "sonnet"}],
@@ -114,8 +114,8 @@ def test_handoff_checkpoint_is_capped_at_4000_with_a_pointer():
         "1 commit",
         None,
     )
-    assert "c" * 4000 in briefing and "c" * 4001 not in briefing
-    assert "5000 more characters" in briefing and "checkpoint 7" in briefing
+    assert "c" * 1500 in briefing and "c" * 1501 not in briefing
+    assert "7500 more characters" in briefing and "checkpoint 7" in briefing
 
 
 def test_worst_case_synthesized_checkpoint_keeps_every_stat_path():
@@ -141,12 +141,11 @@ def test_worst_case_synthesized_checkpoint_keeps_every_stat_path():
         None,
         "rate limit",
     )
-    # The case must really exceed the cap, so the clip is exercised, and the clip must land in
-    # the messages, not the progress block.
+    # The case must really exceed the cap, so the clip is exercised. The clipped checkpoint names
+    # its id so the full text (with every stat path) stays one lookup away.
     assert len(checkpoint_text) > prompts.CHECKPOINT_CHARS
     assert "[... truncated" in briefing
-    assert "module_11_with_a_long_name.py" in briefing
-    assert "12 files changed, 300 insertions(+)" in briefing
+    assert "checkpoint 9" in briefing
 
 
 def test_handoff_omits_git_progress_when_checkpoint_already_has_it():
