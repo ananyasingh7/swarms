@@ -7,13 +7,55 @@ from datetime import UTC, datetime
 
 from swarm.spec import ProjectSpec, RoleKind
 
+# Caps bound the text one agent hands to another. The full text stays in the store; the prompt
+# says where it is when it is cut.
+DEPENDENCY_LIMIT = 3
+DEPENDENCY_CHARS = 1500
+MESSAGE_CHARS = 1000
+CHECKPOINT_CHARS = 4000
+
+
+_EPOCH = datetime.min.replace(tzinfo=UTC)
+
+
+def synthesized_checkpoint(
+    status: str, reason: str, label: str, progress: str, texts: list[str]
+) -> str:
+    """Handoff notes written when a run ends without a checkpoint. Progress comes before the
+    messages, so a clip of the tail drops messages rather than the branch's files."""
+    notes = "\n".join(f"- {text[:500]}" for text in texts) or "(no messages)"
+    return f"Run ended: {status} ({reason}) on {label}.\n\n{progress}\n\nLast messages:\n{notes}"
+
+
+def clip(text: str, limit: int, pointer: str) -> str:
+    """The first `limit` characters, plus how much was cut and where the rest lives."""
+    if len(text) <= limit:
+        return text
+    return (
+        f"{text[:limit].rstrip()}\n[... truncated: {len(text) - limit} more characters; {pointer}]"
+    )
+
+
+def message_body(message: dict) -> str:
+    return clip(
+        message["body"],
+        MESSAGE_CHARS,
+        f"the full message is stored as message {message.get('id', '?')}",
+    )
+
+
 _CTL = """\
 You coordinate with the swarm control plane ONLY through the `swarmctl` command (already on
 PATH and authenticated for this run). Key commands:
-  swarmctl status                          board: agents, harnesses, quota, tasks
   swarmctl checkpoint --summary "..."      save progress notes for whoever continues this
   swarmctl msg <agent-id|chief> "..."      message another agent (delivered on its next turn)
   swarmctl human "question"                ask the human (sends an alert); keep working if you can
+"""
+
+# The chief alone needs the board digest on demand; workers and verifiers get what they need
+# in their prompt and keep the digest out of their sessions.
+_CHIEF_STATUS = """\
+  swarmctl status                          board: agents, harnesses, quota, tasks
 """
 
 _WORKER_CTL = """\
@@ -129,7 +171,7 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
                 f"Available roles: {', '.join(r.name + ' (' + r.kind + ')' for r in spec.roles)}\n"
             )
         extra = spec.chief.instructions
-        commands = _CTL + _CHIEF_CTL
+        commands = _CHIEF_STATUS + _CTL + _CHIEF_CTL
     else:
         role = spec.role(role_name)
         extra = role.instructions if role else ""
@@ -165,7 +207,7 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
 def _messages_block(messages: list[dict]) -> str:
     if not messages:
         return ""
-    lines = [f"- from {m['from_agent'] or 'the human'}: {m['body']}" for m in messages]
+    lines = [f"- from {m['from_agent'] or 'the human'}: {message_body(m)}" for m in messages]
     return "Messages for you:\n" + "\n".join(lines) + "\n"
 
 
@@ -198,10 +240,23 @@ def task_prompt(
         f"{task['description']}\n" if task["description"] else "",
         f"Worktree: {worktree} (branch {branch}, based on {base}).\n",
     ]
-    for dep in dependencies or []:
+    # Most recently updated prerequisites first; older ones are named, not quoted.
+    ranked = sorted(
+        dependencies or [], key=lambda dep: dep.get("updated_at") or _EPOCH, reverse=True
+    )
+    for dep in ranked[:DEPENDENCY_LIMIT]:
+        summary = clip(
+            dep.get("summary") or "(no summary)",
+            DEPENDENCY_CHARS,
+            f"the full summary is stored on task {dep['id']}",
+        )
+        parts.append(f"Result of prerequisite task {dep['id']} ({dep['title']}):\n{summary}\n")
+    omitted = ranked[DEPENDENCY_LIMIT:]
+    if omitted:
+        ids = ", ".join(dep["id"] for dep in omitted)
         parts.append(
-            f"Result of prerequisite task {dep['id']} ({dep['title']}):\n"
-            f"{(dep.get('summary') or '(no summary)')[:6000]}\n"
+            f"{len(omitted)} earlier prerequisite(s) not quoted: {ids}. Their work is on "
+            "branch swarm/<id> if you need it.\n"
         )
     if task.get("review_notes"):
         parts.append(f"A reviewer rejected the previous attempt:\n{task['review_notes']}\n")
@@ -215,10 +270,11 @@ def handoff_briefing(
     previous: list[dict],
     checkpoint: dict | None,
     recent_texts: list[str],
-    git_progress: str,
+    git_progress: str | None,
     reason: str | None,
 ) -> str:
-    """What a fresh agent needs to resume someone else's work without their context."""
+    """What a fresh agent needs to resume someone else's work without their context.
+    Pass git_progress=None when the checkpoint already carries it (a synthesized checkpoint)."""
     last = previous[0] if previous else None
     who = f"{last['agent_id']} on {last['harness']}:{last['model'] or 'default'}" if last else "?"
     lines = [
@@ -228,10 +284,13 @@ def handoff_briefing(
         + " Their work so far is already committed on this branch.",
     ]
     if checkpoint:
-        lines += [f"\n### Their last checkpoint ({checkpoint['source']})", checkpoint["summary_md"]]
+        pointer = f"the full checkpoint is stored as checkpoint {checkpoint.get('id', '?')}"
+        notes = clip(checkpoint["summary_md"], CHECKPOINT_CHARS, pointer)
+        lines += [f"\n### Their last checkpoint ({checkpoint['source']})", notes]
     if recent_texts:
         lines += ["\n### Their final messages"] + [f"> {text[:600]}" for text in recent_texts]
-    lines += ["\n### Git progress", git_progress]
+    if git_progress is not None:
+        lines += ["\n### Git progress", git_progress]
     lines.append(
         "\nRead the code, confirm the state matches the notes, then continue from where "
         "they stopped. Do not redo finished work."

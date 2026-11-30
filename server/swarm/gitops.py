@@ -102,12 +102,30 @@ async def head(path: Path) -> str | None:
     return output.strip() if code == 0 else None
 
 
+# Newest commits shown in progress summaries; the total is always stated.
+PROGRESS_LOG_COMMITS = 20
+# Stat lines keep every changed path; only the bar graph is narrowed to keep lines short.
+PROGRESS_STAT_WIDTH = 100
+
+
 async def progress_summary(path: Path, base: str) -> str:
     """Commits and changed files on this branch since base, for handoff notes."""
     if not (path / ".git").exists():
         return "(no worktree yet)"
-    log = await git(path, "log", "--oneline", f"{base}..HEAD", check=False)
-    stat = await git(path, "diff", "--stat", f"{base}...HEAD", check=False)
+    total = await commits_ahead(path, base)
+    log = await git(
+        path, "log", "--oneline", f"-n{PROGRESS_LOG_COMMITS}", f"{base}..HEAD", check=False
+    )
+    if total > PROGRESS_LOG_COMMITS:
+        log += f"\n... {total - PROGRESS_LOG_COMMITS} older commits not shown"
+    stat = await git(
+        path,
+        "diff",
+        f"--stat={PROGRESS_STAT_WIDTH}",
+        "--stat-graph-width=10",
+        f"{base}...HEAD",
+        check=False,
+    )
     dirty = await git(path, "status", "--short", check=False)
     parts = [f"Commits since {base}:\n{log or '(none)'}", f"Diff stat:\n{stat or '(none)'}"]
     if dirty:
