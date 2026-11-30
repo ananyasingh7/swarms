@@ -147,6 +147,9 @@ class RunSpec:
     # Characters of one Bash tool result kept inline; longer output is cut. Every tool result is
     # re-read on each later turn, so this bounds that cost. None leaves the CLI's own default.
     bash_output_max_chars: int | None = None
+    # Chief runs keep Claude's auto-memory (MEMORY.md holds its merge and rollout procedures).
+    # Isolated runs otherwise turn it off; CLAUDE.md exclusion still applies either way.
+    keep_memory: bool = False
 
 
 def from_epoch(value: float | int | None) -> datetime | None:
