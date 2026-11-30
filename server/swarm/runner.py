@@ -105,6 +105,9 @@ class Runner:
         isolate: bool = True,
         web_search: bool = False,
         effort: str | None = None,
+        autocompact: str | None = None,
+        max_turns: int | None = None,
+        subagents: bool = False,
     ) -> dict:
         adapter = self.adapters[target.harness]
         account = self.account_of(target)
@@ -135,6 +138,9 @@ class Runner:
             isolate=isolate,
             web_search=web_search,
             effort=effort,
+            autocompact=autocompact,
+            max_turns=max_turns,
+            subagents=subagents,
         )
         argv = adapter.build_command(spec)
         token = await self.store.issue_token(run["id"], agent["id"], project_id, task_id, kind)
