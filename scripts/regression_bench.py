@@ -288,7 +288,7 @@ async def _drive(plane: Plane, project_id: str, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while True:
         await plane.dispatcher.tick()
-        tasks = await plane.store.list_tasks(project_id)
+        tasks = await plane.store.list_task_summaries(project_id)
         runs = await plane.store.list_runs(project_id=project_id, limit=500)
         settled = all(t["status"] in TERMINAL_TASK_STATUSES for t in tasks) and not any(
             r["status"] == "running" for r in runs
@@ -327,7 +327,7 @@ def _tokens(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 async def _collect(plane: Plane, case: Case) -> dict[str, Any]:
     project_id = project_id_of(case)
-    tasks = await plane.store.list_tasks(project_id)
+    tasks = await plane.store.list_task_summaries(project_id)
     builder = next(t for t in tasks if t["role"] == "builder" and t["review_of"] is None)
     verdicts = await plane.store.list_events(project_id=project_id, kinds=["verdict"], limit=200)
     last_verdict = verdicts[-1]["payload"]["approve"] if verdicts else None

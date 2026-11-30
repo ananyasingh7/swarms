@@ -300,16 +300,21 @@ class Store:
             )
         )
 
-    async def list_task_summaries(self, project_id: str) -> list[dict]:
+    async def list_task_summaries(self, project_id: str, note_chars: int = 0) -> list[dict]:
         """Task rows without the heavy text columns (description, review_notes).
 
         The board and the chief digest never show those, so Postgres does not send them.
+        A caller that shows a short note passes note_chars: review_notes then arrives cut to
+        that many characters (left()), which is all the caller can display anyway.
         """
+        cols = _TASK_SUMMARY_COLUMNS
+        if note_chars > 0:
+            cols += ", left(review_notes, $2) AS review_notes"
+        args: tuple[Any, ...] = (project_id, note_chars) if note_chars > 0 else (project_id,)
         return _rows(
             await self.pool.fetch(
-                f"SELECT {_TASK_SUMMARY_COLUMNS} FROM tasks "
-                "WHERE project_id=$1 ORDER BY created_at",
-                project_id,
+                f"SELECT {cols} FROM tasks WHERE project_id=$1 ORDER BY created_at",
+                *args,
             )
         )
 
