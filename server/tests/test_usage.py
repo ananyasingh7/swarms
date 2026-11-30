@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from swarm.adapters import HarnessAdapter
+from swarm.adapters.base import RunUsage
 from swarm.spec import Target
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -46,6 +47,33 @@ async def _wait_until_finished(store, run_id: str, timeout: float = 20.0) -> dic
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError("replayed run did not finish")
         await asyncio.sleep(0.05)
+
+
+async def _replay_run(swarm, harness: str, recording: str) -> dict:
+    """Runs the recorded stdout through the real Runner and returns the finished run row."""
+    from tests.conftest import project_yaml
+
+    await swarm.dispatcher.create_project(
+        project_yaml(swarm.tmp / "repo", "  - {name: b, harness: fake, model: work, provider: a}\n")
+    )
+    agent = (await swarm.store.list_agents("demo"))[0]
+    swarm.dispatcher.runner.adapters[harness] = Replay(
+        swarm.dispatcher.runner.adapters[harness], FIXTURES / recording
+    )
+    swarm.dispatcher.runner.on_finish = _ignore_finish
+    run = await swarm.dispatcher.runner.start(
+        project_id="demo",
+        agent=agent,
+        task_id=None,
+        kind="work",
+        target=Target(harness=harness, model="replay-model"),
+        prompt="replay",
+        instructions="",
+        cwd=swarm.tmp,
+        resume_session=None,
+        timeout_minutes=1,
+    )
+    return await _wait_until_finished(swarm.store, run["id"])
 
 
 @pytest.mark.postgres
@@ -97,44 +125,70 @@ async def _wait_until_finished(store, run_id: str, timeout: float = 20.0) -> dic
     ],
 )
 async def test_recorded_usage_reaches_run_usage(swarm, harness, recording, expected):
-    from tests.conftest import project_yaml
-
-    await swarm.dispatcher.create_project(
-        project_yaml(swarm.tmp / "repo", "  - {name: b, harness: fake, model: work, provider: a}\n")
-    )
-    agent = (await swarm.store.list_agents("demo"))[0]
-    swarm.dispatcher.runner.adapters[harness] = Replay(
-        swarm.dispatcher.runner.adapters[harness], FIXTURES / recording
-    )
-    swarm.dispatcher.runner.on_finish = _ignore_finish
-    run = await swarm.dispatcher.runner.start(
-        project_id="demo",
-        agent=agent,
-        task_id=None,
-        kind="work",
-        target=Target(harness=harness, model="replay-model"),
-        prompt="replay",
-        instructions="",
-        cwd=swarm.tmp,
-        resume_session=None,
-        timeout_minutes=1,
-    )
-    finished = await _wait_until_finished(swarm.store, run["id"])
+    finished = await _replay_run(swarm, harness, recording)
     assert finished["status"] == "succeeded"
     assert finished["dispatched_at"] is not None
     assert finished["first_output_at"] is not None
 
-    row = await swarm.store.pool.fetchrow("SELECT * FROM run_usage WHERE run_id=$1", run["id"])
-    assert row is not None
-    assert _matches(dict(row), expected)
+    row = dict(
+        await swarm.store.pool.fetchrow("SELECT * FROM run_usage WHERE run_id=$1", finished["id"])
+    )
+    for column, value in expected.items():
+        if column == "cost_usd" and value is not None:
+            assert row[column] == pytest.approx(value, abs=1e-9), column
+        else:
+            assert row[column] == value, column
 
 
-def _matches(row: dict, expected: dict) -> bool:
-    """Every expected column equals the stored value; the float cost is compared closely."""
-    for key, value in expected.items():
-        if key == "cost_usd" and value is not None:
-            if row[key] is None or abs(row[key] - value) > 1e-9:
-                return False
-        elif row[key] != value:
-            return False
-    return True
+@pytest.mark.postgres
+async def test_failed_usage_write_still_finalizes_run(swarm, monkeypatch):
+    async def database_down(run_id, usage):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(swarm.store, "record_run_usage", database_down)
+    finished = await _replay_run(swarm, "claude", "claude.jsonl")
+    assert finished["status"] == "succeeded"
+    assert finished["ended_at"] is not None
+    assert finished["exit_code"] == 0
+    assert (
+        await swarm.store.pool.fetchval(
+            "SELECT count(*) FROM run_usage WHERE run_id=$1", finished["id"]
+        )
+        == 0
+    )
+
+
+def _usage(**fields) -> RunUsage:
+    return RunUsage(source=fields.pop("source", "test"), **fields)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "expected_source"),
+    [
+        (
+            _usage(cost_usd=0.5, cost_source="reported"),
+            _usage(cost_usd=0.2, cost_source="reported"),
+            "reported",
+        ),
+        (
+            _usage(cost_usd=0.5, cost_source="reported"),
+            _usage(cost_usd=0.2, cost_source="estimated"),
+            "mixed",
+        ),
+        (
+            _usage(cost_usd=0.5, cost_source="mixed"),
+            _usage(cost_usd=0.2, cost_source="reported"),
+            "mixed",
+        ),
+        (_usage(cost_usd=0.5, cost_source="reported"), _usage(cost_source="unknown"), "reported"),
+        (_usage(cost_source="unknown"), _usage(cost_source="unknown"), "unknown"),
+    ],
+)
+def test_summed_cost_source_names_its_provenance(left, right, expected_source):
+    assert (left + right).cost_source == expected_source
+
+
+def test_summed_cost_adds_only_priced_parts():
+    total = _usage(cost_usd=0.5, cost_source="reported") + _usage(cost_source="unknown")
+    assert total.cost_usd == pytest.approx(0.5)
+    assert total.cost_source == "reported"
