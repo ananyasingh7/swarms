@@ -10,12 +10,22 @@ import pytest
 
 from swarm import prompts
 from swarm.adapters.fake import FakeAdapter
+from tests.conftest import TEST_DB, TEST_DSN, create_database_if_missing
 
 pytestmark = pytest.mark.postgres
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 BASELINE = SCRIPTS / "regression_baseline.json"
-DSN = os.environ.get("SWARM_TEST_DSN", "postgresql://localhost/swarm_test")
+
+
+@pytest.fixture
+async def dsn():
+    # open_plane drops the whole public schema, so it must get this checkout's own database
+    # (the same one the `store` fixture uses), never the shared swarm_test that every worktree
+    # and concurrent pytest run would otherwise wipe mid-test.
+    if "SWARM_TEST_DSN" not in os.environ:
+        await create_database_if_missing(TEST_DB)
+    return TEST_DSN
 
 
 def _load_bench():
@@ -38,16 +48,16 @@ def _baseline() -> dict:
     return json.loads(BASELINE.read_text())
 
 
-async def test_fake_suite_passes_the_gate(tmp_path):
-    async with bench.open_plane(DSN, tmp_path, bench.FAKE_HARNESSES) as plane:
+async def test_fake_suite_passes_the_gate(dsn, tmp_path):
+    async with bench.open_plane(dsn, tmp_path, bench.FAKE_HARNESSES) as plane:
         report = await bench.run_suite(plane)
     failed = [name for name, case in report["cases"].items() if not case["passed"]]
     assert not failed, bench.render(report)
     assert bench.compare(report, _baseline()) == []
 
 
-async def test_fake_mode_never_spawns_a_real_harness(tmp_path):
-    async with bench.open_plane(DSN, tmp_path, bench.FAKE_HARNESSES) as plane:
+async def test_fake_mode_never_spawns_a_real_harness(dsn, tmp_path):
+    async with bench.open_plane(dsn, tmp_path, bench.FAKE_HARNESSES) as plane:
         adapters = plane.dispatcher.runner.adapters
         assert {"claude", "codex", "fake"} <= set(adapters)
         assert all(isinstance(adapter, FakeAdapter) for adapter in adapters.values())
