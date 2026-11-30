@@ -948,9 +948,18 @@ class Dispatcher:
                 heartbeat = timedelta(minutes=self._heartbeat_minutes(spec, tasks))
                 if now - last["ended_at"] < heartbeat:
                     return
-            if not self._chief_should_act(news, tasks):
-                batch = timedelta(minutes=spec.chief.routine_wake_minutes)
-                if now - last["ended_at"] < batch:
+            if not self._chief_is_urgent(news, tasks):
+                # Planning news coalesces over a short floor; routine news waits the batch.
+                if self._chief_should_act(news, tasks):
+                    wait = timedelta(seconds=spec.chief.min_interval_seconds)
+                else:
+                    # Routine news never waits longer than the heartbeat that would apply anyway.
+                    routine = min(
+                        spec.chief.routine_wake_minutes,
+                        self._heartbeat_minutes(spec, tasks),
+                    )
+                    wait = timedelta(minutes=routine)
+                if now - last["ended_at"] < wait:
                     return
         target = await self.resolve_target(project, spec, chief, between_tasks=True)
         if target is None:
@@ -1014,16 +1023,27 @@ class Dispatcher:
         return spec.chief.idle_heartbeat_minutes
 
     @staticmethod
-    def _chief_should_act(news: list[dict], tasks: list[dict]) -> bool:
-        """Every chief turn costs a full model call, so routine progress (merges, approvals,
-        handoffs) waits to be batched while work is still flowing. Decisions wake it at once,
-        and so does a board that has run dry, since only the chief can plan what comes next."""
+    def _chief_is_urgent(news: list[dict], tasks: list[dict]) -> bool:
+        """News that must reach the chief now, bypassing every debounce. Only called with
+        news present, so a ready task left unassigned cannot wake the chief on its own."""
         if any(event["kind"] in URGENT_KINDS for event in news):
             return True
         if any(e["kind"] == "verdict" and not e["payload"].get("approve") for e in news):
             return True
+        return any(task["status"] == "ready" and not task.get("assignee") for task in tasks)
+
+    @staticmethod
+    def _chief_should_act(news: list[dict], tasks: list[dict]) -> bool:
+        """Every chief turn costs a full model call, so routine progress (merges, approvals,
+        handoffs) waits to be batched while work is still flowing. A finished or cancelled
+        task needs a re-plan, so it wakes the chief on a short floor, and a dry board wakes
+        it for that too. Merges and approvals on a dry board are routine: the chief reviews
+        them on the routine batch instead of paying one model call per merge."""
+        if Dispatcher._chief_is_urgent(news, tasks):
+            return True
         flowing = any(task["status"] in ("ready", "running", "review", "merging") for task in tasks)
-        return not flowing
+        planning = any(event["kind"] in ("task_done", "task_cancelled") for event in news)
+        return planning and not flowing
 
     async def _stand_in_review(self, project_id: str, chief_id: str) -> str | None:
         """When the chief is back on its own model after an automatic swap, summarize what the

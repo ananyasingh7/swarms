@@ -67,3 +67,22 @@ async def test_news_wakes_an_idle_board_at_once(swarm, monkeypatch):
     await start_chief_after(swarm, timedelta(minutes=30))
     await swarm.bus.emit("task_done", project_id="demo", task_id=None)
     assert len(await wakes(swarm, monkeypatch)) == 1
+
+
+async def test_merge_on_a_dry_board_waits_the_routine_batch(swarm, monkeypatch):
+    # A merge is routine: five minutes after the last turn is inside the 15-minute batch.
+    await start_chief_after(swarm, timedelta(minutes=5))
+    await swarm.bus.emit("merged", project_id="demo", task_id=None)
+    assert await wakes(swarm, monkeypatch) == []
+
+
+async def test_planning_news_coalesces_over_the_two_minute_floor(swarm, monkeypatch):
+    await start_chief_after(swarm, timedelta(seconds=60))
+    await swarm.bus.emit("task_done", project_id="demo", task_id=None)
+    assert await wakes(swarm, monkeypatch) == []
+
+
+async def test_planning_news_wakes_after_the_two_minute_floor(swarm, monkeypatch):
+    await start_chief_after(swarm, timedelta(minutes=3))
+    await swarm.bus.emit("task_done", project_id="demo", task_id=None)
+    assert len(await wakes(swarm, monkeypatch)) == 1
