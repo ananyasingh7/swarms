@@ -375,6 +375,9 @@ class Store:
             usage.source,
         )
 
+    async def get_run_usage(self, run_id: str) -> dict | None:
+        return _row(await self.pool.fetchrow("SELECT * FROM run_usage WHERE run_id=$1", run_id))
+
     async def get_run(self, run_id: str) -> dict | None:
         return _row(await self.pool.fetchrow("SELECT * FROM runs WHERE id=$1", run_id))
 
