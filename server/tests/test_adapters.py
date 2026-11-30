@@ -299,3 +299,76 @@ def test_run_usage_sums_and_keeps_unknown_cost_unknown(registry):
     assert (total.input_tokens, total.cost_usd, total.cost_source) == (5, 0.5, "reported")
     assert total.source == "claude.result+codex.turn"
     assert (unknown + unknown).cost_usd is None
+
+
+ISOLATION_FLAGS = {
+    "claude": ["--strict-mcp-config", "--disable-slash-commands"],
+    "grok": ["--no-memory", "--no-subagents", "--disable-web-search"],
+    "codex": ["--ignore-user-config"],
+    "pi": ["--no-mcp", "--no-extensions", "--no-skills"],
+    "hermes": ["-t"],
+    "agy": ["--disable-slash-commands"],
+}
+
+
+@pytest.mark.parametrize("harness", sorted(ISOLATION_FLAGS))
+def test_isolation_flags_are_on_by_default_and_can_be_turned_off(registry, tmp_path, harness):
+    adapter = registry[harness]
+    for resume in (None, "sess-1"):
+        argv = adapter.build_command(spec(tmp_path, resume_session=resume, model="m"))
+        assert set(ISOLATION_FLAGS[harness]) <= set(argv)
+        plain = adapter.build_command(
+            spec(tmp_path, resume_session=resume, model="m", isolate=False)
+        )
+        assert not set(ISOLATION_FLAGS[harness]) & set(plain)
+        assert FULL_AUTO_FLAGS[harness] in plain
+
+
+def test_claude_isolation_blocks_subagents_but_not_oauth(registry, tmp_path):
+    argv = registry["claude"].build_command(spec(tmp_path))
+    assert argv[argv.index("--disallowedTools") + 1] == "Agent,Task"
+    assert "--exclude-dynamic-system-prompt-sections" in argv
+    assert "--bare" not in argv  # --bare refuses subscription OAuth
+    assert argv[2] == "do it"
+
+
+def test_researchers_keep_web_search(registry, tmp_path):
+    grok = registry["grok"].build_command(spec(tmp_path, web_search=True))
+    assert "--no-memory" in grok and "--disable-web-search" not in grok
+    hermes = registry["hermes"].build_command(spec(tmp_path, web_search=True))
+    assert "web" in hermes[hermes.index("-t") + 1].split(",")
+    worker = registry["hermes"].build_command(spec(tmp_path))
+    assert "web" not in worker[worker.index("-t") + 1].split(",")
+    codex = registry["codex"].build_command(spec(tmp_path, web_search=True))
+    assert 'web_search="live"' in codex
+
+
+def test_codex_isolation_keeps_the_users_model_defaults(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    (tmp_path / "config.toml").write_text(
+        'model = "gpt-x"\nmodel_reasoning_effort = "medium"\nhooks = true\n'
+        "[mcp_servers.aws]\ncommand = 'x'\n"
+    )
+    adapter = CodexAdapter(tmp_path / "sessions")
+    argv = adapter.build_command(spec(tmp_path))
+    assert argv[argv.index("--ignore-user-config") :][:5] == [
+        "--ignore-user-config",
+        "-c",
+        'model="gpt-x"',
+        "-c",
+        'model_reasoning_effort="medium"',
+    ]
+    assert "hooks=true" not in argv and argv[-1] == "be good\n\n---\n\ndo it"
+    # An explicit role model wins over the user's default.
+    explicit = adapter.build_command(spec(tmp_path, model="gpt-y"))
+    assert 'model="gpt-x"' not in explicit and explicit[explicit.index("-m") + 1] == "gpt-y"
+    resumed = adapter.build_command(spec(tmp_path, resume_session="t1"))
+    assert resumed[:4] == ["codex", "exec", "resume", "t1"] and "--ignore-user-config" in resumed
+
+
+def test_codex_without_a_config_file_still_isolates(tmp_path):
+    from swarm.adapters.codex import CodexAdapter
+
+    argv = CodexAdapter(tmp_path / "sessions").build_command(spec(tmp_path))
+    assert "--ignore-user-config" in argv and "-c" not in argv

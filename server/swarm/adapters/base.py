@@ -120,6 +120,11 @@ class RunSpec:
     provider: str | None = None
     resume_session: str | None = None
     artifacts_dir: Path | None = None  # per-run scratch dir for usage files
+    # Keep the user's own skills, MCP servers, plugins, memory, and subagents out of the run.
+    # They make up most of a CLI's fixed prompt prefix, which every cold start pays for.
+    isolate: bool = True
+    # Researchers keep web search when isolated; everyone else loses it.
+    web_search: bool = False
 
 
 def from_epoch(value: float | int | None) -> datetime | None:

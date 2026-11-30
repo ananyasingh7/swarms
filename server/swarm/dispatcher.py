@@ -716,9 +716,8 @@ class Dispatcher:
         if continuing_task:
             resume = await self._task_session(agent["id"], task["id"], target)
         messages = await self.store.pending_messages(agent["id"])
-        instructions = prompts.role_instructions(
-            spec, agent["role"], self._effective_kind(agent, task, original), agent["id"]
-        )
+        role_kind = self._effective_kind(agent, task, original)
+        instructions = prompts.role_instructions(spec, agent["role"], role_kind, agent["id"])
         if original and resume:
             prompt = prompts.verdict_nudge(original)
         elif original:
@@ -765,6 +764,8 @@ class Dispatcher:
             cwd=path,
             resume_session=resume,
             timeout_minutes=policy.run_timeout_minutes,
+            isolate=policy.isolate_harness,
+            web_search=role_kind == RoleKind.RESEARCHER,
         )
         return True
 
@@ -868,6 +869,7 @@ class Dispatcher:
             cwd=home,
             resume_session=resume,
             timeout_minutes=min(spec.policy.run_timeout_minutes, 30),
+            isolate=spec.policy.isolate_harness,
         )
 
     @staticmethod
