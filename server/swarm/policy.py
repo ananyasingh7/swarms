@@ -76,3 +76,39 @@ def choose_replacement(
     if throttled:
         return min(throttled)[2]
     return None
+
+
+@dataclass(frozen=True)
+class ResumeChoice:
+    resume: bool
+    reason: str  # warm | small | cold-large | cold-unknown-size | no-end-time
+
+
+def session_context_tokens(usage: dict | None) -> int | None:
+    """The transcript size a resume re-sends, estimated from the session's last run: its
+    prompt tokens (uncached + cache read + cache write) per model call. None = not recorded."""
+    if not usage:
+        return None
+    prompt = usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
+    if prompt <= 0:
+        return None
+    return prompt // max(usage["api_calls"], 1)
+
+
+def resume_choice(
+    last_run: dict, usage: dict | None, policy: Policy, now: datetime
+) -> ResumeChoice:
+    """Resume a session only while its prompt cache is warm, or while its transcript is
+    smaller than the fixed prefix a fresh start would pay anyway. A cold resume of a large
+    transcript costs more than a fresh session with a checkpoint briefing."""
+    last_request = last_run.get("ended_at") or last_run.get("last_event_at")
+    if last_request is not None and now - last_request < policy.resume_cache_ttl(
+        last_run["harness"]
+    ):
+        return ResumeChoice(True, "warm")
+    tokens = session_context_tokens(usage)
+    if tokens is not None and tokens < policy.small_session_tokens:
+        return ResumeChoice(True, "small")
+    if last_request is None:
+        return ResumeChoice(False, "no-end-time")
+    return ResumeChoice(False, "cold-large" if tokens is not None else "cold-unknown-size")

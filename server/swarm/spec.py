@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 
@@ -219,6 +220,20 @@ class Policy(BaseModel):
     # Nested subagents (Claude's Agent tool, Grok's subagents) start a fresh context and reread
     # the repo. The swarm already fans out, so they are off unless a project opts back in.
     allow_subagents: bool = False
+    # A resumed session re-sends its whole transcript. While the provider's prompt cache is
+    # warm that is read at ~0.1x; once it expires it is rewritten at full price or more, which
+    # costs more than a fresh start with a briefing once the transcript outgrows the CLI's
+    # fixed prefix (~20k tokens on Claude). So resume only a warm or a small session.
+    # TTL per harness, in minutes, measured from the session's last request (run end).
+    # Claude's recorded runs write the 1-hour cache tier; others default to 5 minutes.
+    resume_cache_ttl_minutes: dict[str, float] = {"claude": 60}
+    default_resume_cache_ttl_minutes: float = Field(default=5, ge=0)
+    # A session this small (mean prompt per request) resumes even when its cache is cold.
+    small_session_tokens: int = Field(default=20_000, ge=0)
+
+    def resume_cache_ttl(self, harness: str) -> timedelta:
+        minutes = self.resume_cache_ttl_minutes.get(harness, self.default_resume_cache_ttl_minutes)
+        return timedelta(minutes=minutes)
 
     @field_validator("autocompact", "review_autocompact", mode="before")
     @classmethod

@@ -180,9 +180,14 @@ async def test_resume_uses_the_session_of_the_same_task(swarm):
         "instructions": "i",
     }
     first = await swarm.store.create_run(task_id=a["id"], **common)
-    await swarm.store.update_run(first["id"], status="succeeded", session_id="sess-a")
+    ended = datetime.now(UTC)
+    await swarm.store.update_run(
+        first["id"], status="succeeded", session_id="sess-a", ended_at=ended
+    )
     other = await swarm.store.create_run(task_id=b["id"], **common)
-    await swarm.store.update_run(other["id"], status="succeeded", session_id="sess-b")
+    await swarm.store.update_run(
+        other["id"], status="succeeded", session_id="sess-b", ended_at=ended
+    )
     target = Target(harness="fake", model="work", provider="acct-a")
     assert await swarm.dispatcher._task_session("demo.fake-work-1", a["id"], target) == "sess-a"
     moved = Target(harness="fake", model="verify", provider="acct-b")

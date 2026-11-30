@@ -18,7 +18,14 @@ from swarm.alerts import Alerts
 from swarm.board import digest, target_label
 from swarm.catalog import FAILOVER_PAIRS, TIERS, catalog, default_tier, tier_rank
 from swarm.events import EventBus
-from swarm.policy import DEFAULT_CATALOG, candidates, choose_replacement, decide
+from swarm.policy import (
+    DEFAULT_CATALOG,
+    candidates,
+    choose_replacement,
+    decide,
+    resume_choice,
+    session_context_tokens,
+)
 from swarm.quota import AccountHealth, QuotaMonitor
 from swarm.runner import Runner, RunOutcome
 from swarm.spec import MergeMode, Policy, ProjectSpec, RoleKind, Target, effort_for
@@ -738,7 +745,7 @@ class Dispatcher:
 
         resume = None
         if continuing_task:
-            resume = await self._task_session(agent["id"], task["id"], target)
+            resume = await self._task_session(agent["id"], task["id"], target, policy)
         messages = await self.store.pending_messages(agent["id"])
         role_kind = self._effective_kind(agent, task, original)
         instructions = prompts.role_instructions(spec, agent["role"], role_kind)
@@ -808,10 +815,13 @@ class Dispatcher:
         )
         return True
 
-    async def _task_session(self, agent_id: str, task_id: str, target: Target) -> str | None:
+    async def _task_session(
+        self, agent_id: str, task_id: str, target: Target, policy: Policy | None = None
+    ) -> str | None:
         """The session this agent last used for THIS task. Agents switch tasks (build one,
         review another), so the agent's latest session may belong to different work and a
-        worktree that no longer exists."""
+        worktree that no longer exists. A cold, large session is not resumed (see
+        _cheap_resume); the caller then starts fresh with the handoff briefing."""
         for run in await self.store.list_runs(agent_id=agent_id, task_id=task_id, limit=10):
             same_target = (run["harness"], run["model"], run["provider"]) == (
                 target.harness,
@@ -819,7 +829,30 @@ class Dispatcher:
                 target.provider,
             )
             if run["session_id"] and run["status"] != "failed":
-                return run["session_id"] if same_target else None
+                if not same_target:
+                    return None
+                return await self._cheap_resume(run, policy or Policy())
+        return None
+
+    async def _cheap_resume(self, run: dict, policy: Policy) -> str | None:
+        """run's session if resuming it is cheaper than a fresh start: its prompt cache is
+        still warm, or its transcript is small. Otherwise None, recorded as an event."""
+        usage = await self.store.get_run_usage(run["id"])
+        choice = resume_choice(run, usage, policy, datetime.now(UTC))
+        if choice.resume:
+            return run["session_id"]
+        await self.bus.emit(
+            "resume_skipped",
+            {
+                "session_id": run["session_id"],
+                "reason": choice.reason,
+                "context_tokens": session_context_tokens(usage),
+                "after_run": run["id"],
+            },
+            project_id=run["project_id"],
+            agent_id=run["agent_id"],
+            task_id=run["task_id"],
+        )
         return None
 
     @staticmethod
@@ -892,6 +925,11 @@ class Dispatcher:
         )
         await self.store.mark_delivered([m["id"] for m in messages])
         resume = chief["session_id"] if chief["session_target"] == target.label() else None
+        if resume:
+            recent = await self.store.list_runs(agent_id=chief["id"], limit=10)
+            owner = next((run for run in recent if run["session_id"] == resume), None)
+            if owner is not None:
+                resume = await self._cheap_resume(owner, spec.policy)
         # A resumed session re-reads its whole history every tick, so cost grows each turn.
         # The board digest carries the state, so start fresh every few turns.
         turns = self._chief_turns.get(chief["id"], 0)
