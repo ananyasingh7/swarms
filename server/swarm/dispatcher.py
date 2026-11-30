@@ -1096,13 +1096,12 @@ class Dispatcher:
             if worktree
             else ""
         )
-        notes = "\n".join(f"- {text[:500]}" for text in texts) or "(no messages)"
         label = f"{run['harness']}:{run['model'] or 'default'}"
         await self.store.add_checkpoint(
             task["id"],
             run["id"],
             "synthesized",
-            f"Run ended: {status} ({reason}) on {label}.\nLast messages:\n{notes}\n\n{progress}",
+            prompts.synthesized_checkpoint(status, reason, label, progress, texts),
             await gitops.head(worktree) if worktree else None,
         )
 

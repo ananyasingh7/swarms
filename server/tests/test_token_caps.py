@@ -1,5 +1,6 @@
 # ABOUTME: Tests for the caps on text one agent hands to another (dependency summaries, messages,
 # ABOUTME: checkpoints, git progress) and for the worker preamble that no longer lists status.
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from swarm import gitops, prompts
@@ -18,13 +19,35 @@ roles:
 TASK = {"id": "t_9", "title": "T", "description": "D", "review_notes": None}
 
 
+BASE_TIME = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+
+
 def dependency(ordinal: int, summary: str) -> dict:
     return {
         "id": f"t_{ordinal}",
         "title": f"Step {ordinal}",
         "summary": summary,
-        "updated_at": f"2026-11-29T10:{ordinal:02d}:00+00:00",
+        "updated_at": BASE_TIME + timedelta(minutes=ordinal),
     }
+
+
+def test_dependencies_sort_by_time_not_by_text():
+    # Zero microseconds drop out of str(datetime), so text order can disagree with time order.
+    older = {"id": "t_old", "title": "Old", "summary": "old", "updated_at": BASE_TIME}
+    newer = {
+        "id": "t_new",
+        "title": "New",
+        "summary": "new",
+        "updated_at": BASE_TIME + timedelta(microseconds=500_000),
+    }
+    spec = ProjectSpec.from_yaml(SPEC_YAML)
+    dependencies = [newer, older] + [dependency(i, "x") for i in range(1, 3)]
+    prompt = prompts.task_prompt(
+        TASK, "/wt", "b", "main", [], None, False, dependencies, agent_id="a", goal=spec.goal
+    )
+    # Three most recent: t_new, then the two fresh ones; t_old is named as omitted.
+    assert "prerequisite task t_new " in prompt and "prerequisite task t_old " not in prompt
+    assert "1 earlier prerequisite(s) not quoted: t_old" in prompt
 
 
 def test_clip_leaves_short_text_and_names_the_cut():
@@ -93,6 +116,37 @@ def test_handoff_checkpoint_is_capped_at_4000_with_a_pointer():
     )
     assert "c" * 4000 in briefing and "c" * 4001 not in briefing
     assert "5000 more characters" in briefing and "checkpoint 7" in briefing
+
+
+def test_worst_case_synthesized_checkpoint_keeps_every_stat_path():
+    # 20 commits with long subjects, 12 changed files, and five full-length messages.
+    commits = "\n".join(f"{i:07x} {'subject words ' * 6}{i}" for i in range(20))
+    stat_rows = "\n".join(
+        f" server/swarm/module_{i:02d}_with_a_long_name.py | {i + 3} {'+' * (i + 3)}"
+        for i in range(12)
+    )
+    progress = (
+        f"Commits since main:\n{commits}\n... 0 older commits not shown\n\n"
+        f"Diff stat:\n{stat_rows}\n 12 files changed, 300 insertions(+)"
+    )
+    texts = ["m" * 500] * 5
+    checkpoint_text = prompts.synthesized_checkpoint(
+        "failed", "rate limit", "claude:sonnet", progress, texts
+    )
+    checkpoint = {"id": 9, "task_id": "t_9", "source": "synthesized", "summary_md": checkpoint_text}
+    briefing = prompts.handoff_briefing(
+        [{"agent_id": "demo.builder-1", "harness": "claude", "model": "sonnet"}],
+        checkpoint,
+        [],
+        None,
+        "rate limit",
+    )
+    # The case must really exceed the cap, so the clip is exercised, and the clip must land in
+    # the messages, not the progress block.
+    assert len(checkpoint_text) > prompts.CHECKPOINT_CHARS
+    assert "[... truncated" in briefing
+    assert "module_11_with_a_long_name.py" in briefing
+    assert "12 files changed, 300 insertions(+)" in briefing
 
 
 def test_handoff_omits_git_progress_when_checkpoint_already_has_it():

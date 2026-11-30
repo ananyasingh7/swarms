@@ -15,6 +15,18 @@ MESSAGE_CHARS = 1000
 CHECKPOINT_CHARS = 4000
 
 
+_EPOCH = datetime.min.replace(tzinfo=UTC)
+
+
+def synthesized_checkpoint(
+    status: str, reason: str, label: str, progress: str, texts: list[str]
+) -> str:
+    """Handoff notes written when a run ends without a checkpoint. Progress comes before the
+    messages, so a clip of the tail drops messages rather than the branch's files."""
+    notes = "\n".join(f"- {text[:500]}" for text in texts) or "(no messages)"
+    return f"Run ended: {status} ({reason}) on {label}.\n\n{progress}\n\nLast messages:\n{notes}"
+
+
 def clip(text: str, limit: int, pointer: str) -> str:
     """The first `limit` characters, plus how much was cut and where the rest lives."""
     if len(text) <= limit:
@@ -230,7 +242,7 @@ def task_prompt(
     ]
     # Most recently updated prerequisites first; older ones are named, not quoted.
     ranked = sorted(
-        dependencies or [], key=lambda dep: str(dep.get("updated_at") or ""), reverse=True
+        dependencies or [], key=lambda dep: dep.get("updated_at") or _EPOCH, reverse=True
     )
     for dep in ranked[:DEPENDENCY_LIMIT]:
         summary = clip(
