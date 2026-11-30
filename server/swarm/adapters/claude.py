@@ -7,13 +7,48 @@ from swarm.adapters.base import (
     HarnessAdapter,
     QuotaSample,
     RunSpec,
+    RunUsage,
     clip,
+    count,
     error_event,
     from_epoch,
     try_json,
 )
 
 ACCOUNT = "anthropic"
+
+# Not --bare: it skips the same things but refuses subscription OAuth.
+ISOLATION_FLAGS = [
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--exclude-dynamic-system-prompt-sections",
+    # Swarm is the supervisor; a nested subagent rereads the repo in a fresh context.
+    "--disallowedTools",
+    "Agent,Task",
+]
+
+
+def claude_usage(result: dict, source: str) -> RunUsage | None:
+    """Usage from a stream-json `result`, which totals the whole run. Anthropic's input_tokens
+    already excludes cache reads and writes, so it is uncached as-is."""
+    usage = result.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    iterations = usage.get("iterations")
+    cost = result.get("total_cost_usd")
+    api_ms = result.get("duration_api_ms")
+    return RunUsage(
+        source=f"{source}.result",
+        input_tokens=count(usage.get("input_tokens")),
+        output_tokens=count(usage.get("output_tokens")),
+        cache_read_tokens=count(usage.get("cache_read_input_tokens")),
+        cache_write_tokens=count(usage.get("cache_creation_input_tokens")),
+        reasoning_tokens=count((usage.get("output_tokens_details") or {}).get("thinking_tokens")),
+        api_calls=len(iterations) if isinstance(iterations, list) else 0,
+        api_ms=api_ms if isinstance(api_ms, int) else None,
+        cost_usd=float(cost) if isinstance(cost, int | float) else None,
+        cost_source="reported" if isinstance(cost, int | float) else "unknown",
+    )
 
 
 class ClaudeAdapter(HarnessAdapter):
@@ -33,8 +68,12 @@ class ClaudeAdapter(HarnessAdapter):
             "--verbose",
             "--dangerously-skip-permissions",
         ]
+        if spec.isolate:
+            argv += ISOLATION_FLAGS
         if spec.model:
             argv += ["--model", spec.model]
+        if spec.effort:
+            argv += ["--effort", spec.effort]
         if spec.resume_session:
             argv += ["--resume", spec.resume_session]
         if spec.instructions:
@@ -78,8 +117,8 @@ class ClaudeAdapter(HarnessAdapter):
             return [self._result(event, success=True)]
         return []
 
-    @staticmethod
-    def _result(event: dict, success: bool) -> AgentEvent:
+    @classmethod
+    def _result(cls, event: dict, success: bool) -> AgentEvent:
         return AgentEvent(
             "result",
             {
@@ -88,6 +127,7 @@ class ClaudeAdapter(HarnessAdapter):
                 "cost_usd": event.get("total_cost_usd"),
                 "session_id": event.get("session_id"),
             },
+            usage=claude_usage(event, cls.name),
         )
 
     @staticmethod

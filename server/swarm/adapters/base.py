@@ -45,11 +45,56 @@ class QuotaSample:
     source: str
 
 
+@dataclass(frozen=True)
+class RunUsage:
+    """Tokens and cost a harness reported for a run. input_tokens is uncached input: cache
+    reads and writes are counted in their own fields, whatever the harness's convention."""
+
+    source: str  # claude.result | codex.turn | opencode.step | pi.message | hermes.file ...
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    api_calls: int = 0  # 0 = the harness did not say how many model calls it made
+    api_ms: int | None = None
+    cost_usd: float | None = None
+    cost_source: str = "unknown"  # reported | estimated | unknown
+
+    def __add__(self, other: RunUsage) -> RunUsage:
+        cost = _sum_optional(self.cost_usd, other.cost_usd)
+        return RunUsage(
+            source="+".join(sorted({self.source, other.source})),
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+            reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
+            api_calls=self.api_calls + other.api_calls,
+            api_ms=_sum_optional(self.api_ms, other.api_ms),
+            cost_usd=cost,
+            cost_source=self.cost_source if self.cost_usd is not None else other.cost_source,
+        )
+
+
+def count(value: Any) -> int:
+    """A token count as reported; anything missing or non-numeric counts as zero."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _sum_optional[Number: int | float](left: Number | None, right: Number | None) -> Number | None:
+    if left is None and right is None:
+        return None
+    return (left or 0) + (right or 0)
+
+
 @dataclass
 class AgentEvent:
     kind: str  # session|text|thinking|tool_call|tool_result|quota|rate_limited|error|result|raw
     data: dict[str, Any] = field(default_factory=dict)
     quota: QuotaSample | None = None
+    # Not part of payload(): the runner sums these per run into run_usage.
+    usage: RunUsage | None = None
 
     def payload(self) -> dict[str, Any]:
         out = dict(self.data)
@@ -75,6 +120,13 @@ class RunSpec:
     provider: str | None = None
     resume_session: str | None = None
     artifacts_dir: Path | None = None  # per-run scratch dir for usage files
+    # Keep the user's own skills, MCP servers, plugins, memory, and subagents out of the run.
+    # They make up most of a CLI's fixed prompt prefix, which every cold start pays for.
+    isolate: bool = True
+    # Researchers keep web search when isolated; everyone else loses it.
+    web_search: bool = False
+    # Reasoning effort (low|medium|high|...); None leaves the CLI's own default.
+    effort: str | None = None
 
 
 def from_epoch(value: float | int | None) -> datetime | None:

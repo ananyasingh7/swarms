@@ -102,6 +102,9 @@ class Runner:
         cwd: Path,
         resume_session: str | None,
         timeout_minutes: float,
+        isolate: bool = True,
+        web_search: bool = False,
+        effort: str | None = None,
     ) -> dict:
         adapter = self.adapters[target.harness]
         account = self.account_of(target)
@@ -117,6 +120,7 @@ class Runner:
             prompt=prompt,
             instructions=instructions,
             resumed_session=resume_session,
+            dispatched_at=datetime.now(UTC),
         )
         artifacts = self.runs_dir / run["id"]
         artifacts.mkdir(parents=True, exist_ok=True)
@@ -129,6 +133,9 @@ class Runner:
             provider=target.provider,
             resume_session=resume_session if adapter.supports_resume else None,
             artifacts_dir=artifacts,
+            isolate=isolate,
+            web_search=web_search,
+            effort=effort,
         )
         argv = adapter.build_command(spec)
         token = await self.store.issue_token(run["id"], agent["id"], project_id, task_id, kind)
@@ -243,6 +250,8 @@ class Runner:
             "success": None,
             "raw": 0,
             "stderr": 0,
+            "usage": None,
+            "first_output": False,
         }
 
         async def handle(event: AgentEvent) -> None:
@@ -250,6 +259,13 @@ class Runner:
                 state["raw"] += 1
                 if state["raw"] > _MAX_RAW_EVENTS:
                     return
+            if not state["first_output"] and event.kind != "session":
+                state["first_output"] = True
+                await self.store.update_run(run["id"], first_output_at=datetime.now(UTC))
+            if event.usage is not None:
+                state["usage"] = (
+                    event.usage if state["usage"] is None else state["usage"] + event.usage
+                )
             if event.kind == "session" and event.data.get("session_id"):
                 state["session_id"] = event.data["session_id"]
                 await self.store.update_run(run["id"], session_id=state["session_id"])
@@ -319,6 +335,8 @@ class Runner:
                 await handle(event)
         except Exception:
             logger.exception("Run %s after_run failed", run["id"])
+        if state["usage"] is not None:
+            await self.store.record_run_usage(run["id"], state["usage"])
 
         kill_reason = live.kill_reason if live else None
         if kill_reason:
