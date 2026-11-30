@@ -167,6 +167,8 @@ class RunSpec:
     isolate: bool = True
     # Researchers keep web search when isolated; everyone else loses it.
     web_search: bool = False
+    # Claude built-in tools denied on isolated runs; None = the adapter's default list.
+    claude_disallowed: list[str] | None = None
     # Reasoning effort (low|medium|high|...); None leaves the CLI's own default.
     effort: str | None = None
     # Claude Code auto-compact window: "auto", a token count, or "off"; None leaves the CLI's.
