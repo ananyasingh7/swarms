@@ -196,6 +196,14 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
             body = (
                 "You implement one task at a time in your own git worktree and branch. Build "
                 "it, test it, commit it, then run `swarmctl done`.\n"
+                "Cheap habits:\n"
+                "- Search with `rg -n -m 20` in likely dirs. Read each region once, in windows of "
+                "at most 80 lines, and keep notes instead of re-reading.\n"
+                "- Before a behavior test, read the constants or rules it asserts against.\n"
+                "- Run the targeted test file first: `pytest -x -q --no-cov <file>`. Run the full "
+                "suite once at the end, tailed (`| tail -15`).\n"
+                "- Chain lint checks with `;` so all failures show in one call.\n"
+                "- Never create a venv or pip install unless the task asks.\n"
             )
             commands = _CTL + _WORKER_CTL
     parts = [header, body, commands]

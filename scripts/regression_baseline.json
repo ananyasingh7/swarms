@@ -6,9 +6,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3140,
+        "input": 3259,
         "output": 11,
-        "total": 3151
+        "total": 3270
       },
       "turns": 1
     },
@@ -18,9 +18,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3311,
+        "input": 3429,
         "output": 11,
-        "total": 3322
+        "total": 3440
       },
       "turns": 1
     },
@@ -30,9 +30,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 4153,
+        "input": 4272,
         "output": 15,
-        "total": 4168
+        "total": 4287
       },
       "turns": 1
     },
@@ -42,9 +42,9 @@
       "tokens": {
         "cache_write": 0,
         "cached": 0,
-        "input": 3157,
+        "input": 3276,
         "output": 11,
-        "total": 3168
+        "total": 3287
       },
       "turns": 1
     }
@@ -52,8 +52,8 @@
   "mode": "fake",
   "prompts": {
     "instructions.builder": {
-      "bytes": 1500,
-      "sha256": "3b9b26928cab0b3d582e07750c4ac29b9bce7f3e61f6dad97f4531d449a3d2bc"
+      "bytes": 1974,
+      "sha256": "da340aa0a90aa81bd0585726009d9077647310e9ed6cf7e72934fbfb4d3a8f6f"
     },
     "instructions.chief": {
       "bytes": 2879,
@@ -92,9 +92,9 @@
     "tokens": {
       "cache_write": 0,
       "cached": 0,
-      "input": 13761,
+      "input": 14236,
       "output": 48,
-      "total": 13809
+      "total": 14284
     },
     "turns": 4
   }
