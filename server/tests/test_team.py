@@ -42,7 +42,7 @@ def test_team_spec_names_tiers_and_roster(tmp_path):
         ("codex", "strong", 1),
     ]
     assert spec.uses_team and spec.chief.model == "opus"
-    text = role_instructions(spec, "chief", "chief", "demo.chief-1")
+    text = role_instructions(spec, "chief", "chief")
     assert "demo.pi-glm-flash-latest-2 · pi:~z-ai/glm-flash-latest · cheap" in text
     assert text.index("demo.claude-sonnet-1") < text.index("demo.pi-glm-flash-latest-1")
     assert "cheapest tier" in text
