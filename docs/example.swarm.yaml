@@ -35,3 +35,5 @@ policy:
   merge: auto
   checks: ["[ ! -f Cargo.toml ] || cargo build --quiet", "[ ! -f Cargo.toml ] || cargo test --quiet"]
   daily_budget_usd: {openrouter: 1.5}
+  # Default true: CLIs run without your own skills, MCP servers, plugins, memory, subagents.
+  isolate_harness: true

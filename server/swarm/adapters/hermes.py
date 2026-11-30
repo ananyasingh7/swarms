@@ -13,6 +13,11 @@ from swarm.adapters.base import (
     error_event,
 )
 
+# Enough to build and test in a worktree. The default set adds ~33 tool schemas and a skill
+# index (about 24k tokens of fixed prefix).
+TOOLSETS = "terminal,file,todo"
+RESEARCH_TOOLSETS = TOOLSETS + ",web"
+
 _PROVIDER_ACCOUNTS = {"xai-oauth": "xai", "xai": "xai", "openrouter": "openrouter"}
 
 
@@ -29,6 +34,8 @@ class HermesAdapter(HarnessAdapter):
 
     def build_command(self, spec: RunSpec) -> list[str]:
         argv = ["hermes", "-z", self.compose_prompt(spec), "--yolo", "--accept-hooks"]
+        if spec.isolate:
+            argv += ["-t", RESEARCH_TOOLSETS if spec.web_search else TOOLSETS]
         if spec.model:
             argv += ["-m", spec.model]
         if spec.provider:

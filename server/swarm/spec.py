@@ -154,6 +154,9 @@ class Policy(BaseModel):
     daily_budget_usd: dict[str, float] = {}
     merge: MergeMode = MergeMode.AUTO
     checks: list[str] = []
+    # Run each CLI without the user's skills, MCP servers, plugins, memory, and subagents.
+    # Turn off for a project whose agents need house skills or MCP tools.
+    isolate_harness: bool = True
 
 
 class ProjectSpec(BaseModel):
