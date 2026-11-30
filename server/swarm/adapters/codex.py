@@ -21,6 +21,7 @@ from swarm.adapters.base import (
 )
 
 ACCOUNT = "openai"
+CHARS_PER_TOKEN = 4  # Rough English average; converts a character budget to codex token limits.
 _WINDOWS = {"primary": "five_hour", "secondary": "seven_day"}
 _NOISE = ("is ignoring", "unrecognized configuration", "deprecated")
 # --ignore-user-config drops plugins, MCP servers, hooks, and notify from config.toml, but
@@ -141,6 +142,10 @@ class CodexAdapter(HarnessAdapter):
                 argv += config_override(key, value)
             if spec.web_search:
                 argv += config_override("web_search", "live")
+            if spec.bash_output_max_chars:
+                # Codex's knob is a token count; ~4 characters per token, so the same budget.
+                tokens = max(1, spec.bash_output_max_chars // CHARS_PER_TOKEN)
+                argv += config_override("tool_output_token_limit", tokens)
         if spec.effort:
             argv += config_override("model_reasoning_effort", spec.effort)
         if spec.model:

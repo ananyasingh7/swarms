@@ -518,6 +518,43 @@ def test_claude_autocompact_flag_and_off_switch(registry, tmp_path):
     assert "--autocompact" not in claude.build_command(spec(tmp_path))
 
 
+def test_claude_bash_output_cap_env(registry, tmp_path):
+    claude = registry["claude"]
+    capped = spec(tmp_path, bash_output_max_chars=8000)
+    assert claude.env(capped, None) == {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "BASH_MAX_OUTPUT_LENGTH": "8000",
+    }
+    # Runs that keep the user's own settings keep the CLI default.
+    assert claude.env(spec(tmp_path, isolate=False, bash_output_max_chars=8000), None) == {}
+    # Specs written before the field existed (default None) and 0 leave the CLI default alone.
+    assert "BASH_MAX_OUTPUT_LENGTH" not in claude.env(spec(tmp_path), None)
+    assert "BASH_MAX_OUTPUT_LENGTH" not in claude.env(spec(tmp_path, bash_output_max_chars=0), None)
+    # The cap is an env var, so it never reaches argv.
+    assert not any("BASH_MAX" in arg for arg in claude.build_command(capped))
+
+
+def test_bash_output_cap_codex_token_limit(registry, tmp_path):
+    codex = registry["codex"]
+    argv = codex.build_command(spec(tmp_path, bash_output_max_chars=8000))
+    assert "tool_output_token_limit=2000" in argv
+    assert "tool_output_token_limit" not in " ".join(codex.build_command(spec(tmp_path)))
+    off = codex.build_command(spec(tmp_path, isolate=False, bash_output_max_chars=8000))
+    assert "tool_output_token_limit" not in " ".join(off)
+
+
+def test_bash_output_cap_policy_default_and_validation():
+    from pydantic import ValidationError
+
+    from swarm.spec import Policy
+
+    assert Policy().bash_output_max_chars == 8000
+    assert Policy(bash_output_max_chars=0).bash_output_max_chars == 0
+    for bad in (-1, 128_001):
+        with pytest.raises(ValidationError):
+            Policy(bash_output_max_chars=bad)
+
+
 def test_grok_max_turns_and_no_claude_only_flags(registry, tmp_path):
     grok = registry["grok"]
     run = spec(tmp_path, max_turns=60, autocompact="off", resume_session="s1")
@@ -542,6 +579,7 @@ def test_token_guard_policy_defaults_and_validation():
         "autocompact": "auto",
         "max_turns": 60,
         "subagents": False,
+        "bash_output_max_chars": 8000,
     }
     assert Dispatcher.harness_limits(policy, review=True)["autocompact"] == "1000000"
     custom = Policy(
@@ -552,6 +590,7 @@ def test_token_guard_policy_defaults_and_validation():
         "autocompact": "250000",
         "max_turns": None,
         "subagents": True,
+        "bash_output_max_chars": 8000,
     }
     assert Policy(review_autocompact="off").autocompact_for(review=True) == "off"
     for bad in (50_000, "sometimes", True, "-1"):

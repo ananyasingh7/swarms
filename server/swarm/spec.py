@@ -230,6 +230,10 @@ class Policy(BaseModel):
     # Nested subagents (Claude's Agent tool, Grok's subagents) start a fresh context and reread
     # the repo. The swarm already fans out, so they are off unless a project opts back in.
     allow_subagents: bool = False
+    # Characters of one Bash tool result kept inline (Claude's BASH_MAX_OUTPUT_LENGTH, Codex's
+    # tool_output_token_limit). Every result is re-read on each later turn, so long output costs
+    # size x remaining turns. 0 leaves the CLI's own default (about 30k characters on Claude).
+    bash_output_max_chars: int = Field(default=8000, ge=0, le=128_000)
     # A resumed session re-sends its whole transcript. While the provider's prompt cache is
     # warm that is read at ~0.1x; once it expires it is rewritten at full price or more, which
     # costs more than a fresh start with a briefing once the transcript outgrows the CLI's

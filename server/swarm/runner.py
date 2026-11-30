@@ -108,6 +108,7 @@ class Runner:
         autocompact: str | None = None,
         max_turns: int | None = None,
         subagents: bool = False,
+        bash_output_max_chars: int | None = None,
     ) -> dict:
         adapter = self.adapters[target.harness]
         account = self.account_of(target)
@@ -142,6 +143,7 @@ class Runner:
             autocompact=autocompact,
             max_turns=max_turns,
             subagents=subagents,
+            bash_output_max_chars=bash_output_max_chars,
         )
         argv = adapter.build_command(spec)
         token = await self.store.issue_token(run["id"], agent["id"], project_id, task_id, kind)

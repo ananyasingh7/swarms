@@ -38,6 +38,9 @@ CLAUDE_MD_NAMES = ("CLAUDE.md", "CLAUDE.local.md")
 NO_SUBAGENT_FLAGS = ["--disallowedTools", "Agent,Task"]
 # Claude Code reads this env var to turn auto-compaction off (manual /compact still works).
 AUTOCOMPACT_OFF_ENV = "DISABLE_AUTO_COMPACT"
+# Inline size of a Bash tool result, in characters. Confirmed against claude 2.1.332: with it set,
+# a 20k-char output is cut to a preview plus a saved-file path; unset, the full output is sent.
+BASH_OUTPUT_MAX_ENV = "BASH_MAX_OUTPUT_LENGTH"
 
 
 def ancestor_claude_mds(cwd: Path) -> list[str]:
@@ -114,6 +117,8 @@ class ClaudeAdapter(HarnessAdapter):
             env[AUTOCOMPACT_OFF_ENV] = "1"
         if spec.isolate:
             env[AUTO_MEMORY_OFF_ENV] = "1"
+            if spec.bash_output_max_chars:
+                env[BASH_OUTPUT_MAX_ENV] = str(spec.bash_output_max_chars)
         return env
 
     def parse_line(self, line: str, account: str) -> list[AgentEvent]:
