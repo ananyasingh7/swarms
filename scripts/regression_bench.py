@@ -133,6 +133,7 @@ class Plane:
     store: Store
     dispatcher: Dispatcher
     tmp: Path
+    port: int = 0  # the live API's port on 127.0.0.1, for scripts that measure real HTTP
 
 
 class FakeStandIn(FakeAdapter):
@@ -194,7 +195,7 @@ async def open_plane(dsn: str, tmp: Path, harnesses: frozenset[str] | None = Non
     else:
         raise RuntimeError("the control plane API did not start")
     try:
-        yield Plane(store, dispatcher, tmp)
+        yield Plane(store, dispatcher, tmp, port)
     finally:
         await runner.shutdown()
         server.should_exit = True
