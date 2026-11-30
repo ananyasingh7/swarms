@@ -125,6 +125,8 @@ class RunSpec:
     isolate: bool = True
     # Researchers keep web search when isolated; everyone else loses it.
     web_search: bool = False
+    # Reasoning effort (low|medium|high|...); None leaves the CLI's own default.
+    effort: str | None = None
 
 
 def from_epoch(value: float | int | None) -> datetime | None:

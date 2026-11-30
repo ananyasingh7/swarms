@@ -104,6 +104,7 @@ class Runner:
         timeout_minutes: float,
         isolate: bool = True,
         web_search: bool = False,
+        effort: str | None = None,
     ) -> dict:
         adapter = self.adapters[target.harness]
         account = self.account_of(target)
@@ -134,6 +135,7 @@ class Runner:
             artifacts_dir=artifacts,
             isolate=isolate,
             web_search=web_search,
+            effort=effort,
         )
         argv = adapter.build_command(spec)
         token = await self.store.issue_token(run["id"], agent["id"], project_id, task_id, kind)
