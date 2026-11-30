@@ -34,6 +34,8 @@ from swarm.store.db import Store
 logger = logging.getLogger(__name__)
 
 CHIEF_ROLE = "chief"
+# Task statuses that no longer need the chief (a board of only these is idle).
+_TERMINAL_TASK_STATUSES = {"done", "failed", "cancelled"}
 # Events that should wake the chief before its heartbeat.
 WAKE_KINDS = [
     "project_started",
@@ -887,6 +889,7 @@ class Dispatcher:
             return
         last_runs = await self.store.list_runs(agent_id=chief["id"], limit=1)
         last = last_runs[0] if last_runs else None
+        tasks = await self.store.list_tasks(project["id"])
         news: list[dict] = []
         if last:
             if last["ended_at"] is None:
@@ -901,17 +904,17 @@ class Dispatcher:
                 project_id=project["id"], after_id=cursor, kinds=WAKE_KINDS, limit=100
             )
             news = [n for n in news if self._is_news_for_chief(n, chief["id"])]
-            heartbeat = timedelta(minutes=spec.chief.heartbeat_minutes)
-            if not news and now - last["ended_at"] < heartbeat:
-                return
-            if not self._chief_should_act(news, await self.store.list_tasks(project["id"])):
+            if not news:
+                heartbeat = timedelta(minutes=self._heartbeat_minutes(spec, tasks))
+                if now - last["ended_at"] < heartbeat:
+                    return
+            if not self._chief_should_act(news, tasks):
                 batch = timedelta(minutes=spec.chief.routine_wake_minutes)
                 if now - last["ended_at"] < batch:
                     return
         target = await self.resolve_target(project, spec, chief, between_tasks=True)
         if target is None:
             return
-        tasks = await self.store.list_tasks(project["id"])
         status_text = await self.status_digest(project["id"])
         messages = await self.store.pending_messages(chief["id"])
         prompt = prompts.chief_prompt(
@@ -954,6 +957,15 @@ class Dispatcher:
             effort=self.effort_of(spec, chief, RoleKind.CHIEF),
             **self.harness_limits(spec.policy, review=False),
         )
+
+    @staticmethod
+    def _heartbeat_minutes(spec: ProjectSpec, tasks: list[dict]) -> float:
+        """A board with no open tasks cannot change without news, so an empty heartbeat
+        wakes the chief rarely. Each idle wake is a full model call that finds nothing to do."""
+        open_tasks = any(task["status"] not in _TERMINAL_TASK_STATUSES for task in tasks)
+        if open_tasks:
+            return spec.chief.heartbeat_minutes
+        return spec.chief.idle_heartbeat_minutes
 
     @staticmethod
     def _chief_should_act(news: list[dict], tasks: list[dict]) -> bool:
