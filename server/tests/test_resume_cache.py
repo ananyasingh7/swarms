@@ -152,3 +152,21 @@ async def test_chief_does_not_resume_a_cold_session(swarm):
     assert not any(r["resumed_session"] for r in runs)
     events = [e for e in await skipped(swarm) if e["agent_id"] == "demo.chief-1"]
     assert len(events) >= 2
+
+
+def test_the_last_model_call_is_the_context_size_when_recorded():
+    last = {"input_tokens": 500, "cache_read_tokens": 90_000, "cache_write_tokens": 9_500}
+    assert session_context_tokens(LARGE, last) == 100_000
+    # No per-turn rows (or an empty one) falls back to the mean per request.
+    assert session_context_tokens(LARGE, None) == 182_000 // 4
+    empty = {"input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
+    assert session_context_tokens(LARGE, empty) == 182_000 // 4
+
+
+def test_a_growing_session_is_capped_by_its_last_call_not_its_mean():
+    last = {"input_tokens": 500, "cache_read_tokens": 90_000, "cache_write_tokens": 9_500}
+    # The mean (45.5k) is under the cap, but the last call (100k) is over it.
+    capped = resume_choice(run(ended_ago=timedelta(minutes=1)), LARGE, Policy(), NOW, 60_000, last)
+    assert (capped.resume, capped.reason) == (False, "context-cap")
+    # Without the last call the old mean-based gate lets the same warm session resume.
+    assert resume_choice(run(ended_ago=timedelta(minutes=1)), LARGE, Policy(), NOW, 60_000).resume
