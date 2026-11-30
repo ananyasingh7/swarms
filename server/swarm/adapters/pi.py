@@ -25,6 +25,8 @@ class PiAdapter(HarnessAdapter):
 
     def build_command(self, spec: RunSpec) -> list[str]:
         argv = ["pi", "-p", "--mode", "json", "--approve"]
+        if spec.isolate:
+            argv += ["--no-mcp", "--no-extensions", "--no-skills"]
         provider = spec.provider or ("openrouter" if spec.model else None)
         if provider:
             argv += ["--provider", provider]

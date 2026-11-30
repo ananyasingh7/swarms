@@ -15,6 +15,16 @@ from swarm.adapters.base import (
 
 ACCOUNT = "anthropic"
 
+# Not --bare: it skips the same things but refuses subscription OAuth.
+ISOLATION_FLAGS = [
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--exclude-dynamic-system-prompt-sections",
+    # Swarm is the supervisor; a nested subagent rereads the repo in a fresh context.
+    "--disallowedTools",
+    "Agent,Task",
+]
+
 
 class ClaudeAdapter(HarnessAdapter):
     name = "claude"
@@ -33,6 +43,8 @@ class ClaudeAdapter(HarnessAdapter):
             "--verbose",
             "--dangerously-skip-permissions",
         ]
+        if spec.isolate:
+            argv += ISOLATION_FLAGS
         if spec.model:
             argv += ["--model", spec.model]
         if spec.resume_session:
