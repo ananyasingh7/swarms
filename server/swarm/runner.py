@@ -109,6 +109,7 @@ class Runner:
         max_turns: int | None = None,
         subagents: bool = False,
         bash_output_max_chars: int | None = None,
+        keep_memory: bool = False,
     ) -> dict:
         adapter = self.adapters[target.harness]
         account = self.account_of(target)
@@ -144,6 +145,7 @@ class Runner:
             max_turns=max_turns,
             subagents=subagents,
             bash_output_max_chars=bash_output_max_chars,
+            keep_memory=keep_memory,
         )
         argv = adapter.build_command(spec)
         token = await self.store.issue_token(run["id"], agent["id"], project_id, task_id, kind)

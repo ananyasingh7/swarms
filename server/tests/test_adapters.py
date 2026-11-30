@@ -518,6 +518,30 @@ def test_claude_autocompact_flag_and_off_switch(registry, tmp_path):
     assert "--autocompact" not in claude.build_command(spec(tmp_path))
 
 
+def test_claude_chief_keeps_auto_memory(registry, tmp_path):
+    claude = registry["claude"]
+    chief = spec(tmp_path, keep_memory=True, bash_output_max_chars=8000)
+    assert claude.env(chief, None) == {"BASH_MAX_OUTPUT_LENGTH": "8000"}
+    # The chief still drops the user's and ancestors' CLAUDE.md, the same as any isolated run.
+    argv = claude.build_command(chief)
+    assert "--setting-sources" in argv
+    assert "claudeMdExcludes" in argv[argv.index("--settings") + 1]
+
+
+def test_claude_worker_and_verify_disable_auto_memory(registry, tmp_path):
+    claude = registry["claude"]
+    # Workers and verifiers use the default (keep_memory=False); the env var is set for both.
+    worker = spec(tmp_path)
+    verify = spec(tmp_path, resume_session="s", autocompact="1000000")
+    for run in (worker, verify):
+        assert run.keep_memory is False
+        assert claude.env(run, None)["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    # keep_memory only applies to isolated runs; a non-isolated run never sets the var.
+    assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in claude.env(
+        spec(tmp_path, isolate=False, keep_memory=True), None
+    )
+
+
 def test_claude_bash_output_cap_env(registry, tmp_path):
     claude = registry["claude"]
     capped = spec(tmp_path, bash_output_max_chars=8000)

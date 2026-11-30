@@ -30,8 +30,8 @@ ISOLATION_FLAGS = [
     "--setting-sources",
     "project,local",
 ]
-# Auto-memory injects MEMORY.md into every turn. Off for all isolated runs, chief included:
-# RunSpec cannot tell a chief run apart, and the chief's own prompt carries its state.
+# Auto-memory injects MEMORY.md into every turn. Off for isolated runs except the chief
+# (RunSpec.keep_memory), which relies on it for its operating notes.
 AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 CLAUDE_MD_NAMES = ("CLAUDE.md", "CLAUDE.local.md")
 # Swarm is the supervisor; a nested subagent rereads the repo in a fresh context. The tool is
@@ -134,7 +134,8 @@ class ClaudeAdapter(HarnessAdapter):
         if spec.autocompact == "off":
             env[AUTOCOMPACT_OFF_ENV] = "1"
         if spec.isolate:
-            env[AUTO_MEMORY_OFF_ENV] = "1"
+            if not spec.keep_memory:
+                env[AUTO_MEMORY_OFF_ENV] = "1"
             if spec.bash_output_max_chars:
                 env[BASH_OUTPUT_MAX_ENV] = str(spec.bash_output_max_chars)
         return env
