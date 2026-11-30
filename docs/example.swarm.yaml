@@ -12,6 +12,7 @@ chief:
   harness: claude
   model: sonnet
   fallback: [codex]
+  # Deliberately faster than the 20-minute default: this project is the end-to-end test rig.
   heartbeat_minutes: 8
 roles:
   - name: builder
