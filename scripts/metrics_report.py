@@ -253,6 +253,51 @@ async def cache(conn: Any, scope: Scope) -> dict[str, Any]:
 
 
 @section(
+    "turns",
+    "Per-turn context by harness",
+    "A turn is one model call from run_turns (recorded from the stream). context = input + "
+    "cache_read + cache_write, what each call re-sent. first/last = a run's first and last turn "
+    "context, over runs with 2+ turns: their gap is the growth a run accumulates. Runs recorded "
+    "before run_turns have no turns.",
+)
+async def turns(conn: Any, scope: Scope) -> dict[str, Any]:
+    rows = await conn.fetch(
+        RUN_CTE
+        + """
+        , per_turn AS (
+            SELECT p.id, p.harness, t.turn,
+                   t.input_tokens + t.cache_read_tokens + t.cache_write_tokens AS context,
+                   t.output_tokens, t.reasoning_tokens
+            FROM per_run p JOIN run_turns t ON t.run_id = p.id
+        ), per_run_turns AS (
+            SELECT id, harness, count(*) AS turn_count,
+                   (array_agg(context ORDER BY turn))[1] AS first_context,
+                   (array_agg(context ORDER BY turn))[count(*)] AS last_context
+            FROM per_turn GROUP BY id, harness
+        )
+        SELECT t.harness,
+               count(DISTINCT t.id) AS runs_with_turns,
+               count(*) AS turns,
+               round(count(*)::numeric / count(DISTINCT t.id), 1)::float AS avg_turns_per_run,
+               round(avg(t.context))::bigint AS avg_context_per_turn,
+               round(percentile_cont(0.5) WITHIN GROUP (ORDER BY t.context))::bigint
+                   AS p50_context_per_turn,
+               round(percentile_cont(0.95) WITHIN GROUP (ORDER BY t.context))::bigint
+                   AS p95_context_per_turn,
+               round(avg(t.output_tokens))::bigint AS avg_output_per_turn,
+               round(avg(t.reasoning_tokens))::bigint AS avg_reasoning_per_turn,
+               (SELECT round(avg(r.first_context))::bigint FROM per_run_turns r
+                 WHERE r.harness = t.harness AND r.turn_count >= 2) AS avg_first_turn_context,
+               (SELECT round(avg(r.last_context))::bigint FROM per_run_turns r
+                 WHERE r.harness = t.harness AND r.turn_count >= 2) AS avg_last_turn_context
+        FROM per_turn t GROUP BY t.harness ORDER BY t.harness
+        """,
+        *_args(scope),
+    )
+    return {"rows": _records(rows)}
+
+
+@section(
     "durations", "Run duration by harness", "Seconds from started_at to ended_at, ended runs only."
 )
 async def durations(conn: Any, scope: Scope) -> dict[str, Any]:
