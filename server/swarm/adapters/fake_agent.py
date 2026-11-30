@@ -1,14 +1,28 @@
 # ABOUTME: A scripted stand-in for a real coding agent, used by tests and dry runs. It emits
 # ABOUTME: JSON lines and talks to the control plane through swarmctl like a real agent would.
 import json
+import math
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+# Tokens are estimated from characters (about four per token) so that a run's usage moves with
+# the prompt and instructions it was sent, which is what the no-harm bench guards.
+CHARS_PER_TOKEN = 4
+_chars = {"input": 0, "output": 0}
+
 
 def emit(kind: str, **data) -> None:
+    if kind == "text":
+        _chars["output"] += len(data.get("text", ""))
+    if kind == "result":
+        data = {
+            **data,
+            "input_tokens": math.ceil(_chars["input"] / CHARS_PER_TOKEN),
+            "output_tokens": math.ceil(_chars["output"] / CHARS_PER_TOKEN),
+        }
     print(json.dumps({"type": kind, **data}), flush=True)
 
 
@@ -19,6 +33,8 @@ def ctl(*args: str) -> None:
 
 def main() -> int:
     mode, prompt = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ""
+    instructions = sys.argv[3] if len(sys.argv) > 3 else ""
+    _chars["input"] = len(prompt) + len(instructions)
     emit("session", session_id=f"fake-{os.environ.get('SWARM_RUN_ID', 'x')}")
     if mode == "fail":
         emit("error", message="something broke")
@@ -40,6 +56,11 @@ def main() -> int:
         return 0
     if mode == "quota95":
         emit("quota", window="five_hour", used_pct=95.0)
+    if mode == "idle":
+        # A chief with nothing to plan: it reads its board and stops.
+        emit("text", text="nothing to do")
+        emit("result", success=True)
+        return 0
     if mode == "chief":
         if "No tasks yet" in prompt:
             ctl(
