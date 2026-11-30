@@ -157,10 +157,31 @@ def test_chief_batches_routine_news_while_work_flows():
     flowing = [{"status": "running"}, {"status": "done"}]
     dry = [{"status": "done"}, {"status": "failed"}]
     assert act([merged], flowing) is False
-    assert act([merged], dry) is True
+    # A merge on a dry board is routine (the chief reviews it on the batch), not planning.
+    assert act([merged], dry) is False
+    assert act([{"kind": "task_done", "payload": {}}], dry) is True
+    assert act([{"kind": "task_done", "payload": {}}], flowing) is False
     assert act([{"kind": "message", "payload": {}}], flowing) is True
     assert act([{"kind": "verdict", "payload": {"approve": False}}], flowing) is True
     assert act([{"kind": "verdict", "payload": {"approve": True}}], flowing) is False
+
+
+def test_urgent_news_and_unassigned_ready_tasks_bypass_the_debounce():
+    urgent = Dispatcher._chief_is_urgent
+    merged = {"kind": "merged", "payload": {}}
+    flowing = [{"status": "running", "assignee": "w1"}]
+    assert urgent([{"kind": "message", "payload": {}}], flowing) is True
+    assert urgent([{"kind": "task_failed", "payload": {}}], flowing) is True
+    assert urgent([merged], flowing) is False
+    assert urgent([merged], [{"status": "ready", "assignee": None}]) is True
+    assert urgent([merged], [{"status": "ready", "assignee": "w1"}]) is False
+
+
+def test_chief_spec_defaults_to_a_two_minute_planning_floor():
+    from swarm.spec import ChiefSpec
+
+    chief = ChiefSpec(harness="fake", model="chief", provider="chief")
+    assert chief.min_interval_seconds == 120
 
 
 async def test_resume_uses_the_session_of_the_same_task(swarm):
