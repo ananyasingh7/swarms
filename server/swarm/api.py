@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -24,8 +26,10 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.middleware.gzip import GZipMiddleware
 
 from swarm import macaccess
 from swarm.dispatcher import Dispatcher, SwarmError, agent_target, spec_of
@@ -446,8 +450,22 @@ async def create_project(body: SpecBody, svc: Services = Depends(services)):
     return _project_view(await svc.dispatcher.create_project(body.yaml))
 
 
+# Task bodies are heavy and only the task page shows them; that page fetches /tasks/{id}.
+_BOARD_HIDDEN_TASK_FIELDS = frozenset({"description", "review_notes"})
+
+
+def _json_with_etag(request: Request, payload: Any) -> Response:
+    """JSON with a weak ETag over the body: an unchanged board answers 304 with no body."""
+    body = json.dumps(jsonable_encoder(payload), separators=(",", ":"), sort_keys=True).encode()
+    etag = f'W/"{hashlib.sha256(body).hexdigest()[:32]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @ui_router.get("/projects/{project_id}")
-async def get_project(project_id: str, svc: Services = Depends(services)):
+async def get_project(project_id: str, request: Request, svc: Services = Depends(services)):
     project = await _project_or_404(svc, project_id)
     store = svc.store
     agents = await store.list_agents(project_id)
@@ -460,11 +478,14 @@ async def get_project(project_id: str, svc: Services = Depends(services)):
         agent["fixed_role"] = _fixed_role(agent["kind"])
         agent["tier"] = None if agent["kind"] == "chief" else svc.dispatcher.tier_of(spec, agent)
     active = await store.active_runs(project_id)
+    tasks = [
+        {k: v for k, v in task.items() if k not in _BOARD_HIDDEN_TASK_FIELDS}
+        for task in await store.list_tasks(project_id)
+    ]
     view = _project_view(project)
     view.update(
-        spec_yaml=project["spec_yaml"],
         agents=_clean(agents),
-        tasks=_clean(await store.list_tasks(project_id)),
+        tasks=_clean(tasks),
         active_runs=_clean(
             [
                 {k: v for k, v in run.items() if k not in ("prompt", "instructions")}
@@ -475,7 +496,13 @@ async def get_project(project_id: str, svc: Services = Depends(services)):
         messages=_clean(await store.list_messages(project_id, limit=50)),
         quota=await _quota_view(svc, project_id),
     )
-    return view
+    return _json_with_etag(request, view)
+
+
+@ui_router.get("/projects/{project_id}/spec")
+async def get_project_spec(project_id: str, svc: Services = Depends(services)):
+    project = await _project_or_404(svc, project_id)
+    return {"spec_yaml": project["spec_yaml"]}
 
 
 @ui_router.put("/projects/{project_id}/spec")
@@ -887,16 +914,51 @@ async def project_action(project_id: str, action: str, svc: Services = Depends(s
     return _project_view(await _project_or_404(svc, project_id))
 
 
-def _cache_headers(path: Path) -> dict[str, str]:
-    """Hashed build assets never change; pages must be revalidated, or browsers keep showing
-    the old dashboard after a deploy."""
-    if "/_next/static/" in path.as_posix():
-        return {"Cache-Control": "public, max-age=31536000, immutable"}
-    return {"Cache-Control": "no-cache"}
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico"})
+
+
+def _cache_control(relative: Path) -> str:
+    """Hashed build assets never change; fonts and images get a day and then revalidate; pages
+    always revalidate, or browsers keep showing the old dashboard after a deploy."""
+    if relative.parts[:2] == ("_next", "static"):
+        return "public, max-age=31536000, immutable"
+    if relative.parts[:1] in (("fonts",), ("icons",)) or relative.suffix.lower() in _IMAGE_SUFFIXES:
+        return "public, max-age=86400, must-revalidate"
+    return "no-cache"
+
+
+def _weak_etag(stat_result: os.stat_result) -> str:
+    """Weak because gzip changes the bytes on the wire but not the file it came from."""
+    return f'W/"{stat_result.st_size:x}-{stat_result.st_mtime_ns:x}"'
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """RFC 9110 weak comparison of an If-None-Match header against one ETag."""
+    if not if_none_match:
+        return False
+    if if_none_match.strip() == "*":
+        return True
+    opaque = etag.removeprefix("W/")
+    return any(
+        candidate.strip().removeprefix("W/") == opaque for candidate in if_none_match.split(",")
+    )
+
+
+def _static_file_response(request: Request, root: Path, path: Path) -> Response:
+    stat_result = path.stat()
+    etag = _weak_etag(stat_result)
+    headers = {"ETag": etag, "Cache-Control": _cache_control(path.relative_to(root))}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, headers=headers, stat_result=stat_result)
 
 
 def build_app(svc: Services | None, web_dist: Path | None, lifespan=None) -> FastAPI:
     app = FastAPI(title="Swarm", lifespan=lifespan)
+    # Registered first so it is the innermost middleware. Outer BaseHTTPMiddleware layers (auth,
+    # audit) re-chunk bodies, which would make GZip treat every response as a stream and ignore
+    # minimum_size. Starlette's GZip skips text/event-stream, so SSE is never buffered.
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     if svc is not None:
         app.state.services = svc
 
@@ -944,16 +1006,16 @@ def build_app(svc: Services | None, web_dist: Path | None, lifespan=None) -> Fas
     if web_dist is not None:
 
         @app.get("/{path:path}", include_in_schema=False)
-        async def static(path: str):
+        async def static(request: Request, path: str):
             root = web_dist.resolve()
             candidates = [root / path, root / f"{path}.html", root / path / "index.html"]
             for candidate in candidates:
                 resolved = candidate.resolve()
                 if resolved.is_file() and resolved.is_relative_to(root):
-                    return FileResponse(resolved, headers=_cache_headers(resolved))
+                    return _static_file_response(request, root, resolved)
             index = root / "index.html"
             if index.is_file():
-                return FileResponse(index, headers=_cache_headers(index))
+                return _static_file_response(request, root, index)
             return JSONResponse({"detail": "web UI not built; run `npm run build` in web/"}, 404)
 
     return app

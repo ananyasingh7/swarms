@@ -116,8 +116,10 @@ const LOG_FILTERS = {
 
 export function LogsPage() {
   const [mode, setMode] = useState('lifecycle')
-  const { events, live } = useLiveEvents({ seedPath: '/events?limit=600', limit: 1500 })
   const allowed = LOG_FILTERS[mode]
+  // Seed only the kinds this mode shows, so the server does not send bulky output to discard.
+  const seedPath = `/events?limit=600${allowed ? `&kinds=${[...allowed].join(',')}` : ''}`
+  const { events, live } = useLiveEvents({ seedPath, limit: 1500 })
   const shown = allowed ? events.filter((event) => allowed.has(event.kind)) : events
   return (
     <div className="page" style={{ height: '100%' }}>
@@ -155,7 +157,7 @@ policy:
 `
 
 export function SpecEditor({ projectId, initialYaml, onBack }) {
-  const existing = useResource(projectId ? `/projects/${encodeURIComponent(projectId)}` : null)
+  const existing = useResource(projectId ? `/projects/${encodeURIComponent(projectId)}/spec` : null)
   const [yaml, setYaml] = useState(initialYaml || EXAMPLE)
   const [run, busy, error] = useAction(null)
   useEffect(() => {

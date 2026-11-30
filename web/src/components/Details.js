@@ -12,6 +12,21 @@ import { RouteOptions, routeBody } from './ProjectView'
 import { HarnessIcon, LogLines, Pane, Status } from './ui'
 import { useAction, useLiveEvents, useResource } from './useSwarm'
 
+// Every event kind the control plane emits (the server's list, plus kinds it does not yet list).
+const ALL_EVENT_KINDS = [
+  'project_created', 'project_started', 'project_paused', 'project_stopped', 'project_done',
+  'spec_updated', 'goal_changed', 'merge_mode', 'agent_added', 'task_created', 'task_assigned',
+  'task_review', 'task_done', 'task_failed', 'task_requeued', 'task_cancelled', 'verdict',
+  'merged', 'merge_failed', 'merge_deferred', 'needs_approval', 'reverted', 'handoff',
+  'run_started', 'run_finished', 'waiting', 'all_exhausted', 'account_held', 'message',
+  'human_request', 'checkpoint', 'text', 'thinking', 'tool_call', 'tool_result', 'error',
+  'rate_limited', 'result', 'session', 'usage', 'quota', 'raw', 'stderr', 'run_failed',
+  'quota_paused', 'quota_resumed', 'quota_probe', 'still_working', 'processes_stopped',
+]
+// The agent view's lifecycle hides these bulky kinds; the Sessions view shows them.
+const AGENT_HIDDEN_KINDS = new Set(['raw', 'usage', 'session', 'text', 'thinking', 'tool_call', 'tool_result'])
+const AGENT_LOG_KINDS = ALL_EVENT_KINDS.filter((kind) => !AGENT_HIDDEN_KINDS.has(kind)).join(',')
+
 function Head({ icon, title, sub, actions }) {
   return (
     <div className="page-head">
@@ -56,8 +71,8 @@ export function AgentView({ agentId }) {
   const projectId = agentId.split('.')[0]
   const { events } = useLiveEvents({
     projectId,
-    seedPath: `/events?agent_id=${encodeURIComponent(agentId)}&limit=200`,
-    filter: (event) => event.agent_id === agentId && !['raw', 'usage', 'session', 'text', 'thinking', 'tool_call', 'tool_result'].includes(event.kind),
+    seedPath: `/events?agent_id=${encodeURIComponent(agentId)}&kinds=${AGENT_LOG_KINDS}&limit=200`,
+    filter: (event) => event.agent_id === agentId && !AGENT_HIDDEN_KINDS.has(event.kind),
     onBoardChange,
   })
   const data = resource.data

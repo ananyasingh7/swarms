@@ -1,6 +1,7 @@
 # ABOUTME: Shared fixtures: a clean swarm_test database, and a live control plane on a free
 # ABOUTME: port so scripted fake agents can call swarmctl exactly like real ones.
 import asyncio
+import os
 import socket
 import sys
 from pathlib import Path
@@ -18,7 +19,8 @@ from swarm.quota import QuotaMonitor
 from swarm.runner import Runner
 from swarm.store.db import Store
 
-TEST_DSN = "postgresql://localhost/swarm_test"
+# SWARM_TEST_DSN lets concurrent checkouts each test against their own database.
+TEST_DSN = os.environ.get("SWARM_TEST_DSN", "postgresql://localhost/swarm_test")
 
 
 @pytest.fixture
