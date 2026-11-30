@@ -614,10 +614,14 @@ async def _main(args: argparse.Namespace) -> int:
         )
     else:
         targets = FAKE_TARGETS
-    baseline_path = args.baseline or (None if args.live else BASELINE_PATH)
-    if args.write_baseline and baseline_path is None:
-        print("--write-baseline needs --baseline PATH in live mode", file=sys.stderr)
+    if args.live and not args.baseline:
+        print(
+            "--live needs an explicit --baseline PATH: a live run is never compared against "
+            "or written over the fake baseline",
+            file=sys.stderr,
+        )
         return 2
+    baseline_path = args.baseline or BASELINE_PATH
     if not args.write_baseline and baseline_path and not Path(baseline_path).exists():
         print(
             f"baseline not found: {baseline_path} (record one with --write-baseline)",
@@ -649,9 +653,6 @@ async def _main(args: argparse.Namespace) -> int:
     else:
         print(render(report))
 
-    if baseline_path is None:
-        print("no baseline given: nothing to compare against")
-        return 0
     baseline = json.loads(Path(baseline_path).read_text())
     failures = compare(report, baseline)
     moved = changed_prompts(report, baseline)

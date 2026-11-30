@@ -75,7 +75,8 @@ to catch prompt and handoff bloat. They say nothing about model quality or real 
 | case outcome | any case does not match its expected outcome |
 | case presence | a baseline case is missing from the run |
 
-Exit codes: `0` pass, `1` regression, `2` setup error (missing baseline, bad database name, DB down).
+Exit codes: `0` pass, `1` regression, `2` setup error (missing baseline, `--live` without
+`--baseline`, bad database name, DB down). Setup errors are refused before any run starts.
 Prompt-byte changes are printed as a note by the script, and they fail the pytest, which pins them.
 
 Where the baseline came from: it was recorded on this branch (`swarm/t_cc919a9b`, main plus the
@@ -120,8 +121,9 @@ commit should explain why.
 
 `--live --builder HARNESS:MODEL:PROVIDER --verifier HARNESS:MODEL:PROVIDER [--chief ...]` runs the
 same four cases with real harnesses in the same throwaway repos. It spends real tokens. It needs an
-explicit `--baseline` (there is no default live baseline), and it should only be compared with a
-live baseline recorded the same way. Verifier and builder must be on different providers, or the
+explicit `--baseline` (there is no default live baseline): without it the run exits `2` before
+spending any tokens, and `--write-baseline` never falls back to the committed fake baseline. Compare
+it only with a live baseline recorded the same way. Verifier and builder must be on different providers, or the
 verdict will not auto-merge.
 
 Live mode is implemented but was **not run** while building this; the first live baseline still has

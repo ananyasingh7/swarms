@@ -52,6 +52,43 @@ async def test_fake_mode_never_spawns_a_real_harness(tmp_path):
         assert all(adapter.name == name for name, adapter in adapters.items())
 
 
+def test_live_without_baseline_refuses_before_any_run(monkeypatch, capsys):
+    def no_plane(*args, **kwargs):
+        raise AssertionError("a live run must not start without an explicit --baseline")
+
+    monkeypatch.setattr(bench, "open_plane", no_plane)
+    argv = [
+        "--live",
+        "--builder",
+        "claude:haiku:anthropic",
+        "--verifier",
+        "codex:gpt:openai",
+        "--dsn",
+        "postgresql://localhost/swarm_test_bench",
+    ]
+    assert bench.main(argv) == 2
+    assert "--live needs an explicit --baseline" in capsys.readouterr().err
+
+
+def test_live_write_baseline_without_path_never_targets_the_fake_baseline(monkeypatch, capsys):
+    def no_plane(*args, **kwargs):
+        raise AssertionError("a live run must not start without an explicit --baseline")
+
+    monkeypatch.setattr(bench, "open_plane", no_plane)
+    argv = [
+        "--live",
+        "--write-baseline",
+        "--builder",
+        "claude:haiku:anthropic",
+        "--verifier",
+        "codex:gpt:openai",
+        "--dsn",
+        "postgresql://localhost/swarm_test_bench",
+    ]
+    assert bench.main(argv) == 2
+    assert "--live needs an explicit --baseline" in capsys.readouterr().err
+
+
 def test_prompt_bytes_are_stable_and_match_the_baseline():
     first = bench.prompt_digests()
     assert first == bench.prompt_digests(), "prompts must be deterministic within a process"
