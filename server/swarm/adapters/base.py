@@ -138,6 +138,12 @@ class RunSpec:
     web_search: bool = False
     # Reasoning effort (low|medium|high|...); None leaves the CLI's own default.
     effort: str | None = None
+    # Claude Code auto-compact window: "auto", a token count, or "off"; None leaves the CLI's.
+    autocompact: str | None = None
+    # Cap on agent turns in one run (grok --max-turns); None means no cap.
+    max_turns: int | None = None
+    # Nested subagents start a fresh context and reread the repo; the swarm already fans out.
+    subagents: bool = False
 
 
 def from_epoch(value: float | int | None) -> datetime | None:

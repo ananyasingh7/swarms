@@ -22,10 +22,12 @@ ISOLATION_FLAGS = [
     "--strict-mcp-config",
     "--disable-slash-commands",
     "--exclude-dynamic-system-prompt-sections",
-    # Swarm is the supervisor; a nested subagent rereads the repo in a fresh context.
-    "--disallowedTools",
-    "Agent,Task",
 ]
+# Swarm is the supervisor; a nested subagent rereads the repo in a fresh context. The tool is
+# `Agent` in 2.1.x; `Task` is its older name, still accepted as an alias.
+NO_SUBAGENT_FLAGS = ["--disallowedTools", "Agent,Task"]
+# Claude Code reads this env var to turn auto-compaction off (manual /compact still works).
+AUTOCOMPACT_OFF_ENV = "DISABLE_AUTO_COMPACT"
 
 
 def claude_usage(result: dict, source: str) -> RunUsage | None:
@@ -70,15 +72,23 @@ class ClaudeAdapter(HarnessAdapter):
         ]
         if spec.isolate:
             argv += ISOLATION_FLAGS
+        if not spec.subagents:
+            argv += NO_SUBAGENT_FLAGS
         if spec.model:
             argv += ["--model", spec.model]
         if spec.effort:
             argv += ["--effort", spec.effort]
+        if spec.autocompact and spec.autocompact != "off":
+            argv += ["--autocompact", spec.autocompact]
         if spec.resume_session:
             argv += ["--resume", spec.resume_session]
         if spec.instructions:
             argv += ["--append-system-prompt", spec.instructions]
         return argv
+
+    def env(self, spec: RunSpec, openrouter_key: str | None) -> dict[str, str]:
+        # --autocompact has no "off" value; the env var is Claude Code's switch.
+        return {AUTOCOMPACT_OFF_ENV: "1"} if spec.autocompact == "off" else {}
 
     def parse_line(self, line: str, account: str) -> list[AgentEvent]:
         event = try_json(line)

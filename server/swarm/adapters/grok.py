@@ -30,18 +30,26 @@ class GrokAdapter(ClaudeAdapter):
             "--always-approve",
         ]
         if spec.isolate:
-            argv += ["--no-memory", "--no-subagents"]
+            argv.append("--no-memory")
             if not spec.web_search:
                 argv.append("--disable-web-search")
+        if not spec.subagents:
+            argv.append("--no-subagents")
         if spec.model:
             argv += ["-m", spec.model]
         if spec.effort:
             argv += ["--reasoning-effort", spec.effort]
+        if spec.max_turns:
+            # A looping agent stops here instead of at the run timeout; the task resumes.
+            argv += ["--max-turns", str(spec.max_turns)]
         if spec.resume_session:
             argv += ["--resume", spec.resume_session]
         if spec.instructions:
             argv += ["--rules", spec.instructions]
         return argv
+
+    def env(self, spec: RunSpec, openrouter_key: str | None) -> dict[str, str]:
+        return {}  # Claude Code's auto-compact switch means nothing to grok
 
     def parse_line(self, line: str, account: str) -> list[AgentEvent]:
         event = try_json(line)

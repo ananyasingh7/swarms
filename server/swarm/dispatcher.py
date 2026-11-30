@@ -21,7 +21,7 @@ from swarm.events import EventBus
 from swarm.policy import DEFAULT_CATALOG, candidates, choose_replacement, decide
 from swarm.quota import AccountHealth, QuotaMonitor
 from swarm.runner import Runner, RunOutcome
-from swarm.spec import MergeMode, ProjectSpec, RoleKind, Target, effort_for
+from swarm.spec import MergeMode, Policy, ProjectSpec, RoleKind, Target, effort_for
 from swarm.store.db import Store
 
 logger = logging.getLogger(__name__)
@@ -382,6 +382,16 @@ class Dispatcher:
             role = spec.role(agent["role"])
             override = role.effort if role else None
         return effort_for(self.tier_of(spec, agent), kind, override)
+
+    @staticmethod
+    def harness_limits(policy: Policy, review: bool) -> dict:
+        """Per-run token guards from policy: Claude auto-compaction (workers compact, reviews
+        effectively never do), Grok's turn cap, and no nested subagents."""
+        return {
+            "autocompact": policy.autocompact_for(review),
+            "max_turns": policy.max_agent_turns or None,
+            "subagents": policy.allow_subagents,
+        }
 
     def _pick_agent(
         self,
@@ -781,6 +791,7 @@ class Dispatcher:
             isolate=policy.isolate_harness,
             web_search=role_kind == RoleKind.RESEARCHER,
             effort=self.effort_of(spec, agent, role_kind),
+            **self.harness_limits(policy, review=bool(original)),
         )
         return True
 
@@ -886,6 +897,7 @@ class Dispatcher:
             timeout_minutes=min(spec.policy.run_timeout_minutes, 30),
             isolate=spec.policy.isolate_harness,
             effort=self.effort_of(spec, chief, RoleKind.CHIEF),
+            **self.harness_limits(spec.policy, review=False),
         )
 
     @staticmethod

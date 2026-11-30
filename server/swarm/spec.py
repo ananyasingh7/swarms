@@ -14,6 +14,23 @@ _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 # Reasoning effort per tier: reasoning tokens are billed as output, the priciest tokens.
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 TIER_EFFORT = {"cheap": "low", "standard": "low", "strong": "medium", "frontier": "high"}
+# Claude Code rejects an auto-compact window below this many tokens.
+AUTOCOMPACT_MIN_TOKENS = 100_000
+AUTOCOMPACT_WORDS = ("auto", "off", "default")
+
+
+def _check_autocompact(value: str | int) -> str:
+    if isinstance(value, bool):
+        raise ValueError(f"autocompact {value!r} must be one of {AUTOCOMPACT_WORDS} or tokens")
+    text = str(value).strip().lower().replace("_", "")
+    if text in AUTOCOMPACT_WORDS:
+        return text
+    if text.isdigit() and int(text) >= AUTOCOMPACT_MIN_TOKENS:
+        return str(int(text))
+    raise ValueError(
+        f"autocompact {value!r} must be one of {AUTOCOMPACT_WORDS} "
+        f"or a token count >= {AUTOCOMPACT_MIN_TOKENS}"
+    )
 
 
 def effort_for(tier: str, kind: RoleKind, override: str | None = None) -> str:
@@ -187,9 +204,31 @@ class Policy(BaseModel):
     daily_budget_usd: dict[str, float] = {}
     merge: MergeMode = MergeMode.AUTO
     checks: list[str] = []
-    # Run each CLI without the user's skills, MCP servers, plugins, memory, and subagents.
+    # Run each CLI without the user's skills, MCP servers, plugins, and memory.
     # Turn off for a project whose agents need house skills or MCP tools.
     isolate_harness: bool = True
+    # Claude Code auto-compact window (`--autocompact`): "auto" (the window Claude tunes per
+    # model), a token count >= 100000 (it compacts as the context nears that, or the model's
+    # max if smaller), "off", or "default" (leave the CLI and user settings alone). Workers
+    # compact long read/grep/test loops; reviews get a window so high a normal one never does.
+    autocompact: str = "auto"
+    review_autocompact: str = "1000000"
+    # Grok's `--max-turns` per run: a looping agent stops long before run_timeout_minutes and
+    # the task is requeued like any ended run. 0 means no cap.
+    max_agent_turns: int = Field(default=60, ge=0, le=10_000)
+    # Nested subagents (Claude's Agent tool, Grok's subagents) start a fresh context and reread
+    # the repo. The swarm already fans out, so they are off unless a project opts back in.
+    allow_subagents: bool = False
+
+    @field_validator("autocompact", "review_autocompact", mode="before")
+    @classmethod
+    def _autocompact(cls, value: str | int) -> str:
+        return _check_autocompact(value)
+
+    def autocompact_for(self, review: bool) -> str | None:
+        """The RunSpec value for a run: None leaves the CLI default."""
+        value = self.review_autocompact if review else self.autocompact
+        return None if value == "default" else value
 
 
 class ProjectSpec(BaseModel):

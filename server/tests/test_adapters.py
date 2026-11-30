@@ -303,7 +303,7 @@ def test_run_usage_sums_and_keeps_unknown_cost_unknown(registry):
 
 ISOLATION_FLAGS = {
     "claude": ["--strict-mcp-config", "--disable-slash-commands"],
-    "grok": ["--no-memory", "--no-subagents", "--disable-web-search"],
+    "grok": ["--no-memory", "--disable-web-search"],
     "codex": ["--ignore-user-config"],
     "pi": ["--no-mcp", "--no-extensions", "--no-skills"],
     "hermes": ["-t"],
@@ -451,3 +451,88 @@ def test_role_and_chief_effort_are_validated_from_yaml():
         RoleSpec(name="qa", harness="claude", effort="ludicrous")
     with pytest.raises(ValidationError):
         ChiefSpec(harness="claude", effort="ludicrous")
+
+
+@pytest.mark.parametrize(
+    ("harness", "flags"),
+    [("claude", ["--disallowedTools", "Agent,Task"]), ("grok", ["--no-subagents"])],
+)
+def test_nested_subagents_are_off_even_without_isolation(registry, tmp_path, harness, flags):
+    adapter = registry[harness]
+    for isolate in (True, False):
+        argv = adapter.build_command(spec(tmp_path, isolate=isolate))
+        assert argv[argv.index(flags[0]) : argv.index(flags[0]) + len(flags)] == flags
+    allowed = adapter.build_command(spec(tmp_path, subagents=True))
+    assert flags[0] not in allowed
+
+
+def test_claude_autocompact_flag_and_off_switch(registry, tmp_path):
+    claude = registry["claude"]
+    worker = spec(tmp_path, autocompact="auto")
+    argv = claude.build_command(worker)
+    assert argv[argv.index("--autocompact") + 1] == "auto"
+    assert claude.env(worker, None) == {}
+    review = claude.build_command(spec(tmp_path, autocompact="1000000", resume_session="s"))
+    assert review[review.index("--autocompact") + 1] == "1000000"
+    off = spec(tmp_path, autocompact="off")
+    assert "--autocompact" not in claude.build_command(off)
+    assert claude.env(off, None) == {"DISABLE_AUTO_COMPACT": "1"}
+    assert "--autocompact" not in claude.build_command(spec(tmp_path))
+
+
+def test_grok_max_turns_and_no_claude_only_flags(registry, tmp_path):
+    grok = registry["grok"]
+    run = spec(tmp_path, max_turns=60, autocompact="off", resume_session="s1")
+    argv = grok.build_command(run)
+    assert argv[argv.index("--max-turns") + 1] == "60"
+    assert "--autocompact" not in argv and grok.env(run, None) == {}
+    assert "--max-turns" not in grok.build_command(spec(tmp_path))
+    # Only grok has a turn cap flag; the others ignore it.
+    assert "--max-turns" not in registry["claude"].build_command(spec(tmp_path, max_turns=60))
+
+
+def test_token_guard_policy_defaults_and_validation():
+    from pydantic import ValidationError
+
+    from swarm.dispatcher import Dispatcher
+    from swarm.spec import Policy
+
+    policy = Policy()
+    assert (policy.autocompact, policy.review_autocompact) == ("auto", "1000000")
+    assert policy.max_agent_turns == 60 and policy.allow_subagents is False
+    assert Dispatcher.harness_limits(policy, review=False) == {
+        "autocompact": "auto",
+        "max_turns": 60,
+        "subagents": False,
+    }
+    assert Dispatcher.harness_limits(policy, review=True)["autocompact"] == "1000000"
+    custom = Policy(
+        autocompact=250_000, review_autocompact="Default", max_agent_turns=0, allow_subagents=True
+    )
+    assert custom.autocompact == "250000" and custom.autocompact_for(review=True) is None
+    assert Dispatcher.harness_limits(custom, review=False) == {
+        "autocompact": "250000",
+        "max_turns": None,
+        "subagents": True,
+    }
+    assert Policy(review_autocompact="off").autocompact_for(review=True) == "off"
+    for bad in (50_000, "sometimes", True, "-1"):
+        with pytest.raises(ValidationError):
+            Policy(autocompact=bad)
+    with pytest.raises(ValidationError):
+        Policy(max_agent_turns=-1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "review", "window"),
+    [("worker", False, "auto"), ("verifier", True, "1000000")],
+)
+def test_claude_argv_per_role(registry, tmp_path, kind, review, window):
+    from swarm.dispatcher import Dispatcher
+    from swarm.spec import Policy
+
+    limits = Dispatcher.harness_limits(Policy(), review=review)
+    argv = registry["claude"].build_command(spec(tmp_path, **limits))
+    assert argv[argv.index("--autocompact") + 1] == window, kind
+    grok = registry["grok"].build_command(spec(tmp_path, **limits))
+    assert grok[grok.index("--max-turns") + 1] == "60" and "--no-subagents" in grok
