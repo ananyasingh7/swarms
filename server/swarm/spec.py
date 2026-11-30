@@ -185,6 +185,9 @@ class ChiefSpec(Target):
     # Routine progress (merges, approvals) is batched: at most one chief turn per this many
     # minutes for it while work is still flowing. Messages and failures wake the chief at once.
     routine_wake_minutes: float = Field(default=15, ge=0)
+    # Minimum gap between chief turns for news that only needs planning (a task finished on a
+    # dry board). Bursts of such events coalesce into one turn. Urgent news ignores this.
+    min_interval_seconds: float = Field(default=120, ge=0)
 
     @field_validator("fallback", mode="before")
     @classmethod
