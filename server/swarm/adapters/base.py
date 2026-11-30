@@ -73,7 +73,7 @@ class RunUsage:
             api_calls=self.api_calls + other.api_calls,
             api_ms=_sum_optional(self.api_ms, other.api_ms),
             cost_usd=cost,
-            cost_source=self.cost_source if self.cost_usd is not None else other.cost_source,
+            cost_source=_merge_cost_source(self, other),
         )
 
 
@@ -86,6 +86,17 @@ def _sum_optional[Number: int | float](left: Number | None, right: Number | None
     if left is None and right is None:
         return None
     return (left or 0) + (right or 0)
+
+
+def _merge_cost_source(left: RunUsage, right: RunUsage) -> str:
+    """The provenance of a summed cost: only the sides that priced anything count, and any
+    mix of reported and estimated figures (or an already-mixed side) is 'mixed'."""
+    priced = {usage.cost_source for usage in (left, right) if usage.cost_usd is not None}
+    if not priced:
+        return "unknown"
+    if len(priced) == 1 and "mixed" not in priced:
+        return priced.pop()
+    return "mixed"
 
 
 @dataclass
