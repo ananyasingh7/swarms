@@ -6,7 +6,9 @@ from swarm.adapters.base import (
     AgentEvent,
     HarnessAdapter,
     RunSpec,
+    RunUsage,
     clip,
+    count,
     error_event,
     try_json,
 )
@@ -16,6 +18,27 @@ def account_for_model(model: str | None, default: str = "openrouter") -> str:
     if model and "/" in model:
         return model.split("/", 1)[0]
     return default
+
+
+def step_usage(part: dict) -> RunUsage | None:
+    """One model step's tokens and cost. Each step_finish is one model call."""
+    tokens = part.get("tokens")
+    if not isinstance(tokens, dict):
+        return None
+    cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+    cost = part.get("cost")
+    known = isinstance(cost, int | float)
+    return RunUsage(
+        source="opencode.step",
+        input_tokens=count(tokens.get("input")),
+        output_tokens=count(tokens.get("output")),
+        cache_read_tokens=count(cache.get("read")),
+        cache_write_tokens=count(cache.get("write")),
+        reasoning_tokens=count(tokens.get("reasoning")),
+        api_calls=1,
+        cost_usd=float(cost) if known else None,
+        cost_source="reported" if known else "unknown",
+    )
 
 
 class OpenCodeAdapter(HarnessAdapter):
@@ -74,7 +97,11 @@ class OpenCodeAdapter(HarnessAdapter):
             return events
         if kind == "step_finish":
             return [
-                AgentEvent("usage", {"cost_usd": part.get("cost"), "tokens": part.get("tokens")})
+                AgentEvent(
+                    "usage",
+                    {"cost_usd": part.get("cost"), "tokens": part.get("tokens")},
+                    usage=step_usage(part),
+                )
             ]
         if kind == "error":
             error = event.get("error") or {}
