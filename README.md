@@ -74,6 +74,37 @@ The older fixed-role form (`roles:` with worker/researcher/verifier kinds, see
 `{harness, model, provider}`. `fallback` lists are optional; team members fail over to the
 team's other models first, closest in strength.
 
+### Worktree setup and check commands
+
+Two optional `policy` fields keep agents from rediscovering the project's environment on every
+task. Specs without them behave as before.
+
+- `worktree_setup`: shell commands the dispatcher runs once in each **new** task worktree,
+  before the agent starts (cwd is the worktree; zsh login shell). Each run is one
+  `worktree_setup` event with `ok`, per-step output tails, and `skipped` (commands after a
+  failure). A failure never stops the task. `worktree_setup_timeout_minutes` (default 10)
+  bounds the whole step.
+- `check_commands`: exact test and lint commands. Worker and verifier instructions get one
+  line, `Checks: cmd && cmd`. Merge gating still uses `checks`.
+
+Where a project's spec lives: the control plane stores each project's YAML in its database
+(`projects.spec_yaml`). Edit it in the dashboard (**edit as yaml**) or with
+`PUT /projects/<project-id>/spec`. Nothing in the repo holds the live `swarm` spec, so paste
+this `policy` block into it. `swarm` on this repo's `main` uses:
+
+```yaml
+policy:
+  worktree_setup:
+    - "cd server && (test -x .venv/bin/python || python3.13 -m venv .venv) && .venv/bin/pip install -q -r requirements.txt && .venv/bin/pip install -q -e ."
+    # Fails loudly if `import swarm` from this worktree would load another checkout.
+    - "cd server && .venv/bin/python -I -c 'import os, swarm; p = os.path.realpath(swarm.__file__); assert p.startswith(os.path.realpath(\"..\") + os.sep), p; print(p)'"
+  check_commands:
+    - "cd server && .venv/bin/ruff check . && .venv/bin/ruff format --check ."
+    - "cd server && .venv/bin/pytest -q --no-cov -x"
+```
+
+The first step needs `python3.13` on the agent's PATH. Pip's cache keeps repeat setups fast.
+
 ## Running it
 
 ```bash
