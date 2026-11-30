@@ -10,6 +10,8 @@ import asyncpg
 import pytest
 import yaml
 
+from tests.conftest import CHECKOUT_TAG
+
 _HELPER = Path(__file__).resolve().parents[2] / "scripts" / "staging_seed.py"
 _spec = importlib.util.spec_from_file_location("staging_seed", _HELPER)
 staging = importlib.util.module_from_spec(_spec)
@@ -126,15 +128,17 @@ def test_review_tasks_do_not_count_as_done_work_but_their_failures_show():
     assert (row.done, row.failed) == (1, 1)
 
 
-PROBE_DSN = "postgresql://localhost/swarm_staging_probe"
+# Named per checkout so concurrent test runs never drop each other's probe database.
+PROBE_DB = f"swarm_staging_probe_{CHECKOUT_TAG}"
+PROBE_DSN = f"postgresql://localhost/{PROBE_DB}"
 
 
 @pytest.fixture
 async def probe_db():
     """A throwaway database named like a staging one; the seed helper only reads it."""
     admin = await asyncpg.connect("postgresql://localhost/postgres")
-    await admin.execute("DROP DATABASE IF EXISTS swarm_staging_probe WITH (FORCE)")
-    await admin.execute("CREATE DATABASE swarm_staging_probe")
+    await admin.execute(f'DROP DATABASE IF EXISTS "{PROBE_DB}" WITH (FORCE)')
+    await admin.execute(f'CREATE DATABASE "{PROBE_DB}"')
     await admin.close()
     conn = await asyncpg.connect(PROBE_DSN)
     try:
@@ -142,7 +146,7 @@ async def probe_db():
     finally:
         await conn.close()
         admin = await asyncpg.connect("postgresql://localhost/postgres")
-        await admin.execute("DROP DATABASE IF EXISTS swarm_staging_probe WITH (FORCE)")
+        await admin.execute(f'DROP DATABASE IF EXISTS "{PROBE_DB}" WITH (FORCE)')
         await admin.close()
 
 
