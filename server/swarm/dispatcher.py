@@ -980,6 +980,7 @@ class Dispatcher:
             timeout_minutes=min(spec.policy.run_timeout_minutes, 30),
             isolate=spec.policy.isolate_harness,
             effort=self.effort_of(spec, chief, RoleKind.CHIEF),
+            keep_memory=True,
             **self.harness_limits(spec.policy, review=False),
         )
 
