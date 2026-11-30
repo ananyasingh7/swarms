@@ -13,6 +13,10 @@ DEPENDENCY_LIMIT = 3
 DEPENDENCY_CHARS = 1500
 MESSAGE_CHARS = 1000
 CHECKPOINT_CHARS = 4000
+# A fresh chief session gets the project's latest checkpoint, clipped; each news line is clipped
+# so a long task summary does not repeat in every tick.
+CHIEF_SEED_CHARS = 1000
+NEWS_CHARS = 300
 
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
@@ -366,11 +370,17 @@ def chief_prompt(
     messages: list[dict],
     first: bool,
     stand_in: str | None = None,
+    seed: dict | None = None,
 ) -> str:
+    """seed is the latest checkpoint, given only to a fresh chief session (no resumed history)."""
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     parts = [f"Chief tick at {now}. You are {agent_id}."]
     if stand_in:
         parts.append(stand_in)
+    if seed:
+        pointer = f"the full checkpoint is stored as checkpoint {seed.get('id', '?')}"
+        notes = clip(seed["summary_md"], CHIEF_SEED_CHARS, pointer)
+        parts.append(f"## Latest checkpoint from the swarm (a fresh session)\n{notes}")
     if first:
         who = "assign each to the right teammate or tier" if spec.uses_team else "for the roles"
         parts.append(

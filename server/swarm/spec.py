@@ -178,6 +178,10 @@ class ChiefSpec(Target):
     idle_heartbeat_minutes: float = Field(default=120, gt=0)
     # Turns before the chief starts a fresh session (its history is re-read every turn).
     max_session_turns: int = Field(default=3, ge=1, le=100)
+    # Prompt tokens per model call (from the chief's last run) at which the next tick starts a
+    # fresh session instead of resuming, so resumed transcripts stop growing. The fresh session
+    # is seeded with the project's latest checkpoint. 0 disables the cap.
+    max_resume_context_tokens: int = Field(default=30_000, ge=0)
     # Routine progress (merges, approvals) is batched: at most one chief turn per this many
     # minutes for it while work is still flowing. Messages and failures wake the chief at once.
     routine_wake_minutes: float = Field(default=15, ge=0)

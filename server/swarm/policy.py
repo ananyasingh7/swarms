@@ -96,17 +96,25 @@ def session_context_tokens(usage: dict | None) -> int | None:
 
 
 def resume_choice(
-    last_run: dict, usage: dict | None, policy: Policy, now: datetime
+    last_run: dict,
+    usage: dict | None,
+    policy: Policy,
+    now: datetime,
+    max_tokens: int | None = None,
 ) -> ResumeChoice:
     """Resume a session only while its prompt cache is warm, or while its transcript is
     smaller than the fixed prefix a fresh start would pay anyway. A cold resume of a large
-    transcript costs more than a fresh session with a checkpoint briefing."""
+    transcript costs more than a fresh session with a checkpoint briefing. max_tokens (when
+    set and a size is recorded) refuses any resume whose transcript has grown past it, warm or
+    not, so a long-lived session cannot keep growing."""
+    tokens = session_context_tokens(usage)
+    if max_tokens and tokens is not None and tokens >= max_tokens:
+        return ResumeChoice(False, "context-cap")
     last_request = last_run.get("ended_at") or last_run.get("last_event_at")
     if last_request is not None and now - last_request < policy.resume_cache_ttl(
         last_run["harness"]
     ):
         return ResumeChoice(True, "warm")
-    tokens = session_context_tokens(usage)
     if tokens is not None and tokens < policy.small_session_tokens:
         return ResumeChoice(True, "small")
     if last_request is None:

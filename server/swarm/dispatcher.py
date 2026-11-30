@@ -873,11 +873,14 @@ class Dispatcher:
                 return await self._cheap_resume(run, policy or Policy())
         return None
 
-    async def _cheap_resume(self, run: dict, policy: Policy) -> str | None:
+    async def _cheap_resume(
+        self, run: dict, policy: Policy, max_tokens: int | None = None
+    ) -> str | None:
         """run's session if resuming it is cheaper than a fresh start: its prompt cache is
-        still warm, or its transcript is small. Otherwise None, recorded as an event."""
+        still warm, or its transcript is small, and (when max_tokens is set) it has not grown
+        past that size. Otherwise None, recorded as an event."""
         usage = await self.store.get_run_usage(run["id"])
-        choice = resume_choice(run, usage, policy, datetime.now(UTC))
+        choice = resume_choice(run, usage, policy, datetime.now(UTC), max_tokens)
         if choice.resume:
             return run["session_id"]
         await self.bus.emit(
@@ -952,6 +955,22 @@ class Dispatcher:
         target = await self.resolve_target(project, spec, chief, between_tasks=True)
         if target is None:
             return
+        resume = chief["session_id"] if chief["session_target"] == target.label() else None
+        if resume:
+            recent = await self.store.list_runs(agent_id=chief["id"], limit=10)
+            owner = next((run for run in recent if run["session_id"] == resume), None)
+            if owner is not None:
+                resume = await self._cheap_resume(
+                    owner, spec.policy, max_tokens=spec.chief.max_resume_context_tokens
+                )
+        # A resumed session re-reads its whole history every tick, so cost grows each turn.
+        # The board digest carries the state, so start fresh every few turns.
+        turns = self._chief_turns.get(chief["id"], 0)
+        if resume and turns >= spec.chief.max_session_turns:
+            resume = None
+        self._chief_turns[chief["id"]] = turns + 1 if resume else 1
+        # A fresh session has no history, so it is seeded with the project's latest checkpoint.
+        seed = None if resume else await self.store.latest_project_checkpoint(project["id"])
         status_text = await self.status_digest(project["id"])
         messages = await self.store.pending_messages(chief["id"])
         prompt = prompts.chief_prompt(
@@ -962,20 +981,9 @@ class Dispatcher:
             messages,
             first=not tasks,
             stand_in=await self._stand_in_review(project["id"], chief["id"]),
+            seed=seed,
         )
         await self.store.mark_delivered([m["id"] for m in messages])
-        resume = chief["session_id"] if chief["session_target"] == target.label() else None
-        if resume:
-            recent = await self.store.list_runs(agent_id=chief["id"], limit=10)
-            owner = next((run for run in recent if run["session_id"] == resume), None)
-            if owner is not None:
-                resume = await self._cheap_resume(owner, spec.policy)
-        # A resumed session re-reads its whole history every tick, so cost grows each turn.
-        # The board digest carries the state, so start fresh every few turns.
-        turns = self._chief_turns.get(chief["id"], 0)
-        if resume and turns >= spec.chief.max_session_turns:
-            resume = None
-        self._chief_turns[chief["id"]] = turns + 1 if resume else 1
         home = self.worktrees_dir / project["id"] / "_chief"
         home.mkdir(parents=True, exist_ok=True)
         await self.store.set_agent_status(chief["id"], "running")
@@ -1084,7 +1092,7 @@ class Dispatcher:
         if event["kind"] == "task_cancelled":
             detail = "cancelled"
         subject = event["task_id"] or event["agent_id"] or ""
-        return f"{event['kind']} {subject}: {str(detail)[:400]}".strip()
+        return f"{event['kind']} {subject}: {str(detail)[: prompts.NEWS_CHARS]}".strip()
 
     async def status_digest(self, project_id: str) -> str:
         project = await self.store.get_project(project_id)
