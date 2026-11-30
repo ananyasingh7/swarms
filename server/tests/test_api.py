@@ -283,3 +283,41 @@ async def test_websocket_streams_live_events(client, swarm):
         await client.get("/api/events", params={"project_id": "demo", "exclude": "text,thinking"})
     ).json()
     assert not any(event["kind"] == "text" for event in trimmed)
+
+
+async def test_board_omits_spec_and_task_bodies_which_have_their_own_endpoints(client, swarm):
+    yaml = await make_project(client, swarm)
+    created = await client.post(
+        "/api/projects/demo/tasks",
+        json={"title": "ship it", "role": "builder", "description": "long body"},
+    )
+    assert created.status_code == 200, created.text
+    board = (await client.get("/api/projects/demo")).json()
+    assert "spec_yaml" not in board
+    assert [task["title"] for task in board["tasks"]] == ["ship it"]
+    assert "description" not in board["tasks"][0]
+    assert "review_notes" not in board["tasks"][0]
+
+    task = (await client.get(f"/api/tasks/{created.json()['id']}")).json()
+    assert task["description"] == "long body"
+    assert (await client.get("/api/projects/demo/spec")).json() == {"spec_yaml": yaml}
+    assert (await client.get("/api/projects/nope/spec")).status_code == 404
+
+
+async def test_board_etag_answers_304_until_the_board_changes(client, swarm):
+    await make_project(client, swarm)
+    first = await client.get("/api/projects/demo")
+    etag = first.headers["etag"]
+    assert etag.startswith('W/"')
+    assert first.headers["cache-control"] == "no-cache"
+
+    revalidated = await client.get("/api/projects/demo", headers={"If-None-Match": etag})
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
+    assert revalidated.headers["etag"] == etag
+
+    await client.put("/api/projects/demo/goal", json={"goal": "changed scope"})
+    changed = await client.get("/api/projects/demo", headers={"If-None-Match": etag})
+    assert changed.status_code == 200
+    assert changed.headers["etag"] != etag
+    assert changed.json()["goal"] == "changed scope"
