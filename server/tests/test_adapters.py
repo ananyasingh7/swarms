@@ -326,7 +326,8 @@ def test_isolation_flags_are_on_by_default_and_can_be_turned_off(registry, tmp_p
 
 def test_claude_isolation_blocks_subagents_but_not_oauth(registry, tmp_path):
     argv = registry["claude"].build_command(spec(tmp_path))
-    assert argv[argv.index("--disallowedTools") + 1] == "Agent,Task"
+    denied = argv[argv.index("--disallowedTools") + 1].split(",")
+    assert denied[:2] == ["Agent", "Task"]
     assert "--exclude-dynamic-system-prompt-sections" in argv
     assert "--bare" not in argv  # --bare refuses subscription OAuth
     assert argv[2] == "do it"
@@ -488,17 +489,59 @@ def test_role_and_chief_effort_are_validated_from_yaml():
         ChiefSpec(harness="claude", effort="ludicrous")
 
 
-@pytest.mark.parametrize(
-    ("harness", "flags"),
-    [("claude", ["--disallowedTools", "Agent,Task"]), ("grok", ["--no-subagents"])],
-)
-def test_nested_subagents_are_off_even_without_isolation(registry, tmp_path, harness, flags):
+@pytest.mark.parametrize("harness", ["grok"])
+def test_nested_subagents_are_off_even_without_isolation(registry, tmp_path, harness):
     adapter = registry[harness]
+    flags = ["--no-subagents"]
     for isolate in (True, False):
         argv = adapter.build_command(spec(tmp_path, isolate=isolate))
         assert argv[argv.index(flags[0]) : argv.index(flags[0]) + len(flags)] == flags
     allowed = adapter.build_command(spec(tmp_path, subagents=True))
     assert flags[0] not in allowed
+
+
+def test_claude_subagents_are_off_even_without_isolation(registry, tmp_path):
+    claude = registry["claude"]
+    for isolate in (True, False):
+        argv = claude.build_command(spec(tmp_path, isolate=isolate, subagents=False))
+        denied = argv[argv.index("--disallowedTools") + 1].split(",")
+        assert {"Agent", "Task"} <= set(denied)
+    allowed = claude.build_command(spec(tmp_path, subagents=True, isolate=False))
+    assert "--disallowedTools" not in allowed
+
+
+def denied_claude_tools(argv):
+    return argv[argv.index("--disallowedTools") + 1].split(",")
+
+
+def test_claude_isolated_runs_drop_unused_builtin_tools(registry, tmp_path):
+    from swarm.adapters.claude import ISOLATED_DISALLOWED_TOOLS
+
+    argv = registry["claude"].build_command(spec(tmp_path))
+    denied = denied_claude_tools(argv)
+    assert set(ISOLATED_DISALLOWED_TOOLS) <= set(denied)
+    kept = {"Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite"}
+    assert not kept & set(denied)
+    assert len(denied) == len(set(denied))
+
+
+def test_claude_researchers_keep_web_tools(registry, tmp_path):
+    denied = denied_claude_tools(registry["claude"].build_command(spec(tmp_path, web_search=True)))
+    assert not {"WebSearch", "WebFetch"} & set(denied)
+    assert "NotebookEdit" in denied
+
+
+def test_claude_disallowed_list_is_overridable(registry, tmp_path):
+    claude = registry["claude"]
+    custom = claude.build_command(spec(tmp_path, claude_disallowed=["Monitor"]))
+    assert denied_claude_tools(custom) == ["Agent", "Task", "Monitor"]
+    off = claude.build_command(spec(tmp_path, claude_disallowed=[]))
+    assert denied_claude_tools(off) == ["Agent", "Task"]
+
+
+def test_claude_non_isolated_runs_keep_builtin_tools(registry, tmp_path):
+    argv = registry["claude"].build_command(spec(tmp_path, isolate=False))
+    assert denied_claude_tools(argv) == ["Agent", "Task"]
 
 
 def test_claude_autocompact_flag_and_off_switch(registry, tmp_path):
@@ -603,6 +646,7 @@ def test_token_guard_policy_defaults_and_validation():
         "autocompact": "auto",
         "max_turns": 60,
         "subagents": False,
+        "claude_disallowed": None,
         "bash_output_max_chars": 8000,
     }
     assert Dispatcher.harness_limits(policy, review=True)["autocompact"] == "1000000"
@@ -614,6 +658,7 @@ def test_token_guard_policy_defaults_and_validation():
         "autocompact": "250000",
         "max_turns": None,
         "subagents": True,
+        "claude_disallowed": None,
         "bash_output_max_chars": 8000,
     }
     assert Policy(review_autocompact="off").autocompact_for(review=True) == "off"

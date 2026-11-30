@@ -110,6 +110,7 @@ class Runner:
         subagents: bool = False,
         bash_output_max_chars: int | None = None,
         keep_memory: bool = False,
+        claude_disallowed: list[str] | None = None,
     ) -> dict:
         adapter = self.adapters[target.harness]
         account = self.account_of(target)
@@ -146,6 +147,7 @@ class Runner:
             subagents=subagents,
             bash_output_max_chars=bash_output_max_chars,
             keep_memory=keep_memory,
+            claude_disallowed=claude_disallowed,
         )
         argv = adapter.build_command(spec)
         token = await self.store.issue_token(run["id"], agent["id"], project_id, task_id, kind)

@@ -204,6 +204,9 @@ class Policy(BaseModel):
     # A reviewer that ends this many turns without `swarmctl verdict` is replaced.
     max_review_turns: int = Field(default=2, ge=1)
     run_timeout_minutes: float = Field(default=60, gt=0)
+    # Claude built-in tools denied on isolated runs (each costs schema tokens on every turn).
+    # None = the adapter's default list; [] turns the cut off.
+    claude_disallowed_tools: list[str] | None = None
     daily_budget_usd: dict[str, float] = {}
     merge: MergeMode = MergeMode.AUTO
     checks: list[str] = []

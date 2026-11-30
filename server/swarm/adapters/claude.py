@@ -37,6 +37,33 @@ CLAUDE_MD_NAMES = ("CLAUDE.md", "CLAUDE.local.md")
 # Swarm is the supervisor; a nested subagent rereads the repo in a fresh context. The tool is
 # `Agent` in 2.1.x; `Task` is its older name, still accepted as an alias.
 NO_SUBAGENT_FLAGS = ["--disallowedTools", "Agent,Task"]
+# Built-in tools no swarm agent uses. Claude re-sends every tool schema on each model call, so
+# each one dropped shrinks the base context of every turn. Kept: Bash, Read, Edit, Write, Glob,
+# Grep, TodoWrite. Isolated runs only; Policy.claude_disallowed_tools overrides this list.
+ISOLATED_DISALLOWED_TOOLS = [
+    "WebSearch",
+    "WebFetch",
+    "NotebookEdit",
+    "ToolSearch",
+    "ScheduleWakeup",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "ListAgents",
+    "SendMessage",
+    "ReportFindings",
+    "Monitor",
+    "TaskStop",
+    "RemoteTrigger",
+    "PushNotification",
+    "EnterWorktree",
+    "ExitWorktree",
+    "DesignSync",
+    "McpTaskCheck",
+    "LSP",
+]
+# Researchers keep web search (RunSpec.web_search), so these come off the isolated list for them.
+WEB_TOOLS = {"WebSearch", "WebFetch"}
 # Claude Code reads this env var to turn auto-compaction off (manual /compact still works).
 AUTOCOMPACT_OFF_ENV = "DISABLE_AUTO_COMPACT"
 # Inline size of a Bash tool result, in characters. Confirmed against claude 2.1.332: with it set,
@@ -52,6 +79,20 @@ def ancestor_claude_mds(cwd: Path) -> list[str]:
     paths = {str(directory / name) for directory in directories for name in CLAUDE_MD_NAMES}
     paths.add(str(Path.home() / ".claude" / "CLAUDE.md"))
     return sorted(paths)
+
+
+def disallowed_tools(spec: RunSpec) -> list[str]:
+    """Tools denied to this run: nested subagents unless allowed, and on isolated runs the
+    built-ins in RunSpec.claude_disallowed (None = ISOLATED_DISALLOWED_TOOLS, [] = none)."""
+    denied = [] if spec.subagents else ["Agent", "Task"]
+    if spec.isolate:
+        builtins = spec.claude_disallowed
+        if builtins is None:
+            builtins = ISOLATED_DISALLOWED_TOOLS
+        if spec.web_search:
+            builtins = [name for name in builtins if name not in WEB_TOOLS]
+        denied += [name for name in builtins if name not in denied]
+    return denied
 
 
 def claude_usage(result: dict, source: str) -> RunUsage | None:
@@ -114,8 +155,9 @@ class ClaudeAdapter(HarnessAdapter):
         if spec.isolate:
             excludes = {"claudeMdExcludes": ancestor_claude_mds(spec.cwd)}
             argv += [*ISOLATION_FLAGS, "--settings", json.dumps(excludes)]
-        if not spec.subagents:
-            argv += NO_SUBAGENT_FLAGS
+        denied = disallowed_tools(spec)
+        if denied:
+            argv += ["--disallowedTools", ",".join(denied)]
         if spec.model:
             argv += ["--model", spec.model]
         if spec.effort:
