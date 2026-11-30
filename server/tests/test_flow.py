@@ -205,6 +205,36 @@ async def test_same_account_verifier_cannot_auto_merge(swarm):
     await drive(swarm, approved)
 
 
+async def test_same_provider_merges_with_flag_and_skips_approval(swarm):
+    repo = swarm.tmp / "repo"
+    same = "  - {name: verify, kind: verifier, harness: fake, model: verify, provider: acct-a}\n"
+    await start(
+        swarm,
+        project_yaml(repo, builder() + same, policy="{merge_same_provider: true}"),
+    )
+
+    async def merged():
+        return "merged" in await kinds(swarm)
+
+    await drive(swarm, merged)
+    events = await swarm.store.list_events(project_id="demo", limit=2000)
+    assert "needs_approval" not in [e["kind"] for e in events]
+    notes = [e for e in events if e["kind"] == "verdict" and "merge_same_provider" in str(e)]
+    assert notes and notes[0]["payload"]["verifier_account"] == "acct-a"
+
+
+async def test_same_provider_still_needs_approval_without_flag(swarm):
+    repo = swarm.tmp / "repo"
+    same = "  - {name: verify, kind: verifier, harness: fake, model: verify, provider: acct-a}\n"
+    await start(swarm, project_yaml(repo, builder() + same))
+
+    async def approved():
+        return any(t["status"] == "approved" and t["role"] == "builder" for t in await tasks(swarm))
+
+    await drive(swarm, approved)
+    assert "needs_approval" in await kinds(swarm)
+
+
 async def test_repeated_quick_failures_bench_the_account(swarm):
     repo = swarm.tmp / "repo"
     roles = builder(
