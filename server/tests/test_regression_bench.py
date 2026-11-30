@@ -178,6 +178,20 @@ def test_role_instructions_keep_their_control_commands():
     assert "swarmctl project done" in samples["instructions.chief"]
 
 
+def test_worker_instructions_stay_lean_and_keep_their_commands():
+    # Worker instructions are re-sent on every model call of every worker run, so a byte budget
+    # guards against regrowth. Keep the control commands and the guardrail rules.
+    text = bench.prompt_samples()["instructions.builder"]
+    assert len(text) <= 1900, len(text)
+    for needle in (
+        "swarmctl done --summary",
+        "swarmctl fail",
+        "swarmctl checkpoint",
+        "Conventional",
+    ):
+        assert needle in text, needle
+
+
 def test_database_guard_refuses_live_names():
     assert bench._check_dsn("postgresql://localhost/swarm") is not None
     assert bench._check_dsn("postgresql://localhost/swarm_bench") is None
