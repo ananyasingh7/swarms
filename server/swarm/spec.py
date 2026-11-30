@@ -174,6 +174,8 @@ class ChiefSpec(Target):
     effort: str | None = None
     # How often the chief wakes with nothing new, to re-plan and check on stragglers.
     heartbeat_minutes: float = Field(default=20, gt=0)
+    # Heartbeat while the board is idle (no open tasks, no news): nothing changes, so wake rarely.
+    idle_heartbeat_minutes: float = Field(default=120, gt=0)
     # Turns before the chief starts a fresh session (its history is re-read every turn).
     max_session_turns: int = Field(default=3, ge=1, le=100)
     # Routine progress (merges, approvals) is batched: at most one chief turn per this many
