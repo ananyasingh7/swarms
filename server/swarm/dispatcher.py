@@ -739,11 +739,14 @@ class Dispatcher:
             if original and original["worktree"]
             else self._worktree_for(project["id"], task)
         )
+        fresh = not (path / ".git").exists()
         try:
             await gitops.ensure_worktree(spec.repo, path, branch, spec.base_branch)
         except gitops.GitError as error:
             await self._fail_task(project, task, f"worktree setup failed: {error}")
             return False
+        if fresh and policy.worktree_setup:
+            await self._run_worktree_setup(project["id"], task["id"], path, policy)
 
         resume = None
         if continuing_task:
@@ -816,6 +819,27 @@ class Dispatcher:
             **self.harness_limits(policy, review=bool(original)),
         )
         return True
+
+    async def _run_worktree_setup(
+        self, project_id: str, task_id: str, path: Path, policy: Policy
+    ) -> None:
+        """Project setup in a new worktree. Never fatal: the agent starts either way, and the
+        output says what is missing if it does not work."""
+        steps = await gitops.run_setup(
+            path, policy.worktree_setup, policy.worktree_setup_timeout_minutes * 60
+        )
+        ok = all(step.ok for step in steps)
+        skipped = policy.worktree_setup[len(steps) :]
+        payload = {
+            "ok": ok,
+            "steps": [
+                {"command": step.command, "ok": step.ok, "output": step.output} for step in steps
+            ],
+            "skipped": skipped,
+        }
+        if not ok:
+            logger.warning("worktree setup failed for %s in %s", task_id, path)
+        await self.bus.emit("worktree_setup", payload, project_id=project_id, task_id=task_id)
 
     async def _task_session(
         self, agent_id: str, task_id: str, target: Target, policy: Policy | None = None

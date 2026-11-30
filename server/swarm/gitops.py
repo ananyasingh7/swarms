@@ -198,6 +198,29 @@ async def _advance_base(repo: Path, base: str, old: str, new: str) -> MergeResul
     return None
 
 
+# Output kept per setup command; the tail is where errors are.
+SETUP_OUTPUT_CHARS = 2000
+
+
+@dataclass(frozen=True)
+class SetupStep:
+    command: str
+    ok: bool
+    output: str
+
+
+async def run_setup(path: Path, commands: list[str], timeout: float) -> list[SetupStep]:
+    """Run setup commands in order in a fresh worktree. Stops at the first failure: later steps
+    usually depend on it, and the failed step's output says why."""
+    steps: list[SetupStep] = []
+    for command in commands:
+        code, output = await run(["/bin/zsh", "-lc", command], path, timeout)
+        steps.append(SetupStep(command, code == 0, output[-SETUP_OUTPUT_CHARS:]))
+        if code != 0:
+            break
+    return steps
+
+
 async def run_checks(path: Path, checks: list[str], timeout: float = 900.0) -> tuple[bool, str]:
     for command in checks:
         code, output = await run(["/bin/zsh", "-lc", command], path, timeout)

@@ -198,7 +198,11 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
                 "it, test it, commit it, then run `swarmctl done`.\n"
             )
             commands = _CTL + _WORKER_CTL
-    parts = [header, body, commands, _GUARDRAILS.format(protected=_protected_paths())]
+    parts = [header, body, commands]
+    checks = spec.policy.check_commands
+    if checks and kind not in (RoleKind.CHIEF, RoleKind.RESEARCHER):
+        parts.append("Checks: " + " && ".join(checks) + "\n")
+    parts.append(_GUARDRAILS.format(protected=_protected_paths()))
     if extra:
         parts.append(f"Additional instructions for your role:\n{extra}\n")
     return "\n".join(parts)
