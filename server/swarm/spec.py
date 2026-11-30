@@ -172,12 +172,12 @@ class ChiefSpec(Target):
     fallback: list[Target] = []
     effort: str | None = None
     # How often the chief wakes with nothing new, to re-plan and check on stragglers.
-    heartbeat_minutes: float = Field(default=10, gt=0)
+    heartbeat_minutes: float = Field(default=20, gt=0)
     # Turns before the chief starts a fresh session (its history is re-read every turn).
-    max_session_turns: int = Field(default=6, ge=1, le=100)
+    max_session_turns: int = Field(default=3, ge=1, le=100)
     # Routine progress (merges, approvals) is batched: at most one chief turn per this many
     # minutes for it while work is still flowing. Messages and failures wake the chief at once.
-    routine_wake_minutes: float = Field(default=5, ge=0)
+    routine_wake_minutes: float = Field(default=15, ge=0)
 
     @field_validator("fallback", mode="before")
     @classmethod

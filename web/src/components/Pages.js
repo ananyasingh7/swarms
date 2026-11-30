@@ -157,7 +157,7 @@ policy:
 `
 
 export function SpecEditor({ projectId, initialYaml, onBack }) {
-  const existing = useResource(projectId ? `/projects/${encodeURIComponent(projectId)}` : null)
+  const existing = useResource(projectId ? `/projects/${encodeURIComponent(projectId)}/spec` : null)
   const [yaml, setYaml] = useState(initialYaml || EXAMPLE)
   const [run, busy, error] = useAction(null)
   useEffect(() => {

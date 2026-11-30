@@ -6,12 +6,32 @@ from swarm.adapters.base import (
     AgentEvent,
     HarnessAdapter,
     RunSpec,
+    RunUsage,
     clip,
+    count,
     error_event,
     try_json,
 )
 
 LOCAL_PROVIDERS = frozenset({"omlx", "ollama", "lmstudio", "mlx"})
+
+
+def message_usage(usage: dict) -> RunUsage:
+    """One assistant message's usage, in pi's camelCase. A message that carries tokens was one
+    model call; an errored one (e.g. connection refused) carries none and was not."""
+    cost = (usage.get("cost") or {}).get("total")
+    known = isinstance(cost, int | float)
+    tokens = {key: count(usage.get(key)) for key in ("input", "output", "cacheRead", "cacheWrite")}
+    return RunUsage(
+        source="pi.message",
+        input_tokens=tokens["input"],
+        output_tokens=tokens["output"],
+        cache_read_tokens=tokens["cacheRead"],
+        cache_write_tokens=tokens["cacheWrite"],
+        api_calls=1 if any(tokens.values()) else 0,
+        cost_usd=float(cost) if known else None,
+        cost_source="reported" if known else "unknown",
+    )
 
 
 class PiAdapter(HarnessAdapter):
@@ -105,9 +125,10 @@ class PiAdapter(HarnessAdapter):
                     events.append(AgentEvent("text", {"text": clip(block["text"])}))
                 elif block.get("type") == "thinking" and block.get("thinking"):
                     events.append(AgentEvent("thinking", {"text": clip(block["thinking"])}))
-        cost = ((message.get("usage") or {}).get("cost") or {}).get("total")
-        if cost is not None:
-            events.append(AgentEvent("usage", {"cost_usd": cost}))
+        usage = message.get("usage")
+        if isinstance(usage, dict):
+            cost = (usage.get("cost") or {}).get("total")
+            events.append(AgentEvent("usage", {"cost_usd": cost}, usage=message_usage(usage)))
         if message.get("stopReason") == "error":
             events.append(error_event(str(message.get("errorMessage") or "error"), account))
         return events
