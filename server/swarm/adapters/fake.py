@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import sys
 
-from swarm.adapters.base import AgentEvent, HarnessAdapter, QuotaSample, RunSpec, clip, try_json
+from swarm.adapters.base import (
+    AgentEvent,
+    HarnessAdapter,
+    QuotaSample,
+    RunSpec,
+    RunUsage,
+    clip,
+    try_json,
+)
 
 
 class FakeAdapter(HarnessAdapter):
@@ -21,6 +29,7 @@ class FakeAdapter(HarnessAdapter):
             "swarm.adapters.fake_agent",
             spec.model or "work",
             spec.prompt,
+            spec.instructions or "",
         ]
 
     def parse_line(self, line: str, account: str) -> list[AgentEvent]:
@@ -28,6 +37,13 @@ class FakeAdapter(HarnessAdapter):
         if event is None:
             return [AgentEvent("raw", {"line": clip(line)})] if line.strip() else []
         kind = event.pop("type", "raw")
+        if kind == "result" and "input_tokens" in event:
+            usage = RunUsage(
+                source="fake.result",
+                input_tokens=event.pop("input_tokens"),
+                output_tokens=event.pop("output_tokens"),
+            )
+            return [AgentEvent(kind, event, usage=usage)]
         if kind in ("quota", "rate_limited"):
             quota = QuotaSample(
                 account,

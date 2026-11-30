@@ -1,0 +1,6 @@
+# ABOUTME: Lint and format settings for scripts/: the server's rules, so scripts and server agree.
+extend = "../server/pyproject.toml"
+
+[lint.isort]
+# bench_paths must sort before swarm: it puts server/ on sys.path for the swarm imports.
+known-first-party = ["bench_paths", "swarm"]
