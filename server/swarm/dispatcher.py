@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import shutil
@@ -77,7 +78,17 @@ def shortname(agent_id: str) -> str:
     return agent_id.split(".", 1)[-1]
 
 
+@functools.lru_cache(maxsize=64)
+def _spec_from_yaml(spec_yaml: str) -> ProjectSpec:
+    return ProjectSpec.from_yaml(spec_yaml)
+
+
 def spec_of(project: dict) -> ProjectSpec:
+    """The project's spec, from `spec_yaml` (the source of truth). The `spec` JSON column is a
+    derived copy that can lag behind it (prod had a stale copy missing `policy.worktree_setup`
+    and `check_commands`), so it is only a fallback for rows without YAML."""
+    if project.get("spec_yaml"):
+        return _spec_from_yaml(project["spec_yaml"])
     return ProjectSpec.model_validate(project["spec"])
 
 

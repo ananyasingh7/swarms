@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from swarm import gitops, prompts
+from swarm.dispatcher import spec_of
 from swarm.spec import ProjectSpec, RoleKind
 from tests.conftest import drive, project_yaml
 
@@ -131,3 +132,33 @@ async def test_failed_setup_is_recorded_and_the_agent_still_runs(swarm):
     assert "no-venv" in setup["steps"][0]["output"]
     assert setup["skipped"] == ["touch after-failure"]
     assert any(e["kind"] == "merged" for e in events)
+
+
+@pytest.mark.postgres
+async def test_setup_runs_when_the_stored_spec_json_is_stale(swarm):
+    """Prod regression: the `spec` JSON column lagged behind `spec_yaml` (no worktree_setup or
+    check_commands), so the dispatcher skipped setup. The YAML is the source of truth."""
+    repo = swarm.tmp / "repo"
+    roles = (
+        "  - {name: builder, kind: worker, harness: fake, model: work, provider: acct-a}\n"
+        "  - {name: verify, kind: verifier, harness: fake, model: verify, provider: acct-v}\n"
+    )
+    policy = '{worktree_setup: ["echo ran > .setup-marker"], check_commands: ["true"]}'
+    await swarm.dispatcher.create_project(project_yaml(repo, roles, policy=policy))
+    await swarm.store.pool.execute(
+        "UPDATE projects SET spec = spec #- '{policy,worktree_setup}' "
+        "#- '{policy,check_commands}' WHERE id='demo'"
+    )
+    stored = await swarm.store.get_project("demo")
+    assert "worktree_setup" not in stored["spec"]["policy"]
+    assert spec_of(stored).policy.worktree_setup == ["echo ran > .setup-marker"]
+    await swarm.dispatcher.set_status("demo", "running")
+
+    async def merged():
+        work = [t for t in await swarm.store.list_tasks("demo") if t["role"] == "builder"]
+        return work and work[0]["status"] == "done"
+
+    await drive(swarm, merged)
+    events = await swarm.store.list_events(project_id="demo", limit=2000)
+    setups = [e for e in events if e["kind"] == "worktree_setup"]
+    assert len(setups) == 1 and setups[0]["payload"]["ok"] is True
