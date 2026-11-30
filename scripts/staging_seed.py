@@ -116,6 +116,17 @@ def init_repo(repo: Path, project: SmokeProject) -> None:
     subprocess.run([*git, "commit", "-q", "-m", "chore: scaffold smoke project"], check=True)
 
 
+def ensure_fresh_repos(repos: Path, projects: tuple[SmokeProject, ...]) -> None:
+    """Refuse before anything is created when a repo folder is already there. A second seed in
+    the same stage folder would otherwise crash in init_repo after earlier projects were made."""
+    existing = [project.name for project in projects if (repos / project.name).exists()]
+    if existing:
+        raise SeedError(
+            f"already seeded: {', '.join(existing)} exist under {repos}; "
+            "re-seeding needs a fresh staging run (scripts/staging.sh down, then up)"
+        )
+
+
 def settled(tasks: list[dict]) -> bool:
     return bool(tasks) and all(task["status"] in TERMINAL for task in tasks)
 
@@ -312,6 +323,7 @@ async def seed(args: argparse.Namespace) -> int:
     stage = Path(args.stage_dir)
     repos = stage / "repos"
     repos.mkdir(parents=True, exist_ok=True)
+    ensure_fresh_repos(repos, SMOKE_PROJECTS)
 
     names = []
     for project in SMOKE_PROJECTS:
@@ -361,7 +373,7 @@ def main() -> int:
         return asyncio.run(seed(args))
     except (SeedError, subprocess.CalledProcessError) as error:
         print(f"seed failed: {error}", file=sys.stderr)
-        return 2
+        return 1
 
 
 if __name__ == "__main__":
