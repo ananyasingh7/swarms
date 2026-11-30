@@ -755,7 +755,9 @@ class Dispatcher:
                 goal=spec.goal,
             )
             if messages:
-                prompt += "\n\n" + "\n".join(f"Message: {m['body']}" for m in messages)
+                prompt += "\n\n" + "\n".join(
+                    f"Message: {prompts.message_body(m)}" for m in messages
+                )
         else:
             handoff = None
             if resume is None and worked_before:
@@ -836,7 +838,10 @@ class Dispatcher:
                 run_id=previous[0]["id"], kinds=["text"], limit=5, newest=True
             )
             texts = [event["payload"].get("text", "") for event in events]
-        progress = await gitops.progress_summary(path, base)
+        # A synthesized checkpoint already embeds the branch's git progress
+        # (_save_interrupted_work), so only add it when that checkpoint is missing or agent-written.
+        synthesized = checkpoint is not None and checkpoint["source"] == "synthesized"
+        progress = None if synthesized else await gitops.progress_summary(path, base)
         reason = previous[0]["exit_reason"] if previous else None
         return prompts.handoff_briefing(previous, checkpoint, texts, progress, reason)
 
