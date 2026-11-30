@@ -16,7 +16,7 @@ import yaml
 
 from swarm import gitops, procs, prompts
 from swarm.alerts import Alerts
-from swarm.board import digest, target_label
+from swarm.board import CLOSED_NOTE_CHARS, digest, target_label
 from swarm.catalog import FAILOVER_PAIRS, TIERS, catalog, default_tier, tier_rank
 from swarm.events import EventBus
 from swarm.policy import (
@@ -288,7 +288,7 @@ class Dispatcher:
         await self._reap(project_id, [self.worktrees_dir / project_id], "project deleted")
         spec = spec_of(project)
         if remove_worktrees:
-            for task in await self.store.list_tasks(project_id):
+            for task in await self.store.list_task_summaries(project_id):
                 if task["worktree"]:
                     await gitops.remove_worktree(spec.repo, Path(task["worktree"]))
         run_ids = [
@@ -332,7 +332,7 @@ class Dispatcher:
             for agent in everyone
             if agent["status"] == "idle" and agent["id"] not in busy_agents
         ]
-        tasks = await self.store.list_tasks(project["id"])
+        tasks = await self.store.list_task_summaries(project["id"])
         tasks_by_id = {task["id"]: task for task in tasks}
         for task in await self.store.ready_tasks(project["id"]):
             if capacity <= 0:
@@ -930,7 +930,7 @@ class Dispatcher:
             return
         last_runs = await self.store.list_runs(agent_id=chief["id"], limit=1)
         last = last_runs[0] if last_runs else None
-        tasks = await self.store.list_tasks(project["id"])
+        tasks = await self.store.list_task_summaries(project["id"])
         news: list[dict] = []
         if last:
             if last["ended_at"] is None:
@@ -1123,7 +1123,7 @@ class Dispatcher:
         health = await self._healths(spec, accounts)
         return digest(
             agents,
-            await self.store.list_tasks(project_id),
+            await self.store.list_task_summaries(project_id, note_chars=CLOSED_NOTE_CHARS),
             health,
             lambda agent: self.runner.account_of(agent_target(agent)),
             await self.store.active_runs(project_id),
@@ -1267,7 +1267,7 @@ class Dispatcher:
             return
         siblings = [
             task
-            for task in await self.store.list_tasks(project["id"])
+            for task in await self.store.list_task_summaries(project["id"])
             if task["review_of"] == original["id"] and task["status"] == "cancelled"
         ]
         if len(siblings) >= 2:
@@ -1504,7 +1504,7 @@ class Dispatcher:
     # -- merges -----------------------------------------------------------------------
 
     async def _merge_ready(self, project: dict, spec: ProjectSpec) -> None:
-        for task in await self.store.list_tasks(project["id"]):
+        for task in await self.store.list_task_summaries(project["id"]):
             if task["status"] != "merging" or not task["worktree"]:
                 continue
             base = {"project_id": project["id"], "task_id": task["id"]}
@@ -1587,7 +1587,7 @@ class Dispatcher:
         if mode not in ("work", "research"):
             raise SwarmError("mode must be work or research")
         role, assignee, tier = await self._routing(project_id, role, agent, tier)
-        known = {task["id"] for task in await self.store.list_tasks(project_id)}
+        known = {task["id"] for task in await self.store.list_task_summaries(project_id)}
         missing = [dep for dep in depends_on if dep not in known]
         if missing:
             raise SwarmError(f"unknown dependencies {missing}")
