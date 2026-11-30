@@ -107,7 +107,7 @@ export function useLiveEvents({ projectId = null, filter = null, seedPath = null
       }
       if (filterRef.current && !filterRef.current(event)) return
       batch.push(event)
-    })
+    }, projectId)
     function onVisible() { if (!document.hidden && changeRef.current) changeRef.current() }
     document.addEventListener('visibilitychange', onVisible)
     return () => {

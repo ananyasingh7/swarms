@@ -3,16 +3,24 @@
 
 import { API_BASE } from './api.mjs'
 
-const listeners = new Set()
+const listeners = new Map() // listener -> projectId, or null for every project
 const statusListeners = new Set()
 let socket = null
+let socketScope = null
 let connected = false
 let retry = 0
 let timer = null
 
-function socketUrl() {
+/** One project when every listener asks for the same one; otherwise every project. */
+function scope() {
+  const ids = new Set(listeners.values())
+  return ids.size === 1 && [...ids][0] ? [...ids][0] : null
+}
+
+function socketUrl(project) {
   const base = API_BASE || (typeof window !== 'undefined' ? window.location.origin : '')
-  return `${base.replace(/^http/, 'ws')}/api/ws`
+  const query = project ? `?project_id=${encodeURIComponent(project)}` : ''
+  return `${base.replace(/^http/, 'ws')}/api/ws${query}`
 }
 
 function setConnected(value) {
@@ -22,12 +30,13 @@ function setConnected(value) {
 
 function connect() {
   if (socket || typeof window === 'undefined' || document.hidden || !listeners.size) return
-  socket = new WebSocket(socketUrl())
+  socketScope = scope()
+  socket = new WebSocket(socketUrl(socketScope))
   socket.onopen = () => { retry = 0; setConnected(true) }
   socket.onmessage = (message) => {
     const event = JSON.parse(message.data)
     if (event.kind === 'keepalive') return
-    listeners.forEach((listener) => listener(event))
+    listeners.forEach((_, listener) => listener(event))
   }
   socket.onclose = () => {
     socket = null
@@ -36,6 +45,16 @@ function connect() {
     // Back off 0.5s, 1s, 2s … up to 10s; reconnect at once when the tab is shown again.
     timer = setTimeout(connect, Math.min(10000, 500 * 2 ** retry++))
   }
+}
+
+/** Replace the socket when the scope changed. Quiet: the status stays put until the new one opens. */
+function rescope() {
+  if (!socket || socketScope === scope()) return
+  clearTimeout(timer)
+  socket.onclose = null
+  socket.close()
+  socket = null
+  connect()
 }
 
 function disconnect() {
@@ -48,13 +67,18 @@ if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => (document.hidden ? disconnect() : connect()))
 }
 
-/** Receive every live event; returns an unsubscribe function. */
-export function subscribe(listener) {
-  listeners.add(listener)
+/**
+ * Receive live events; returns an unsubscribe function. Pass a projectId to have the server send
+ * only that project's events. The socket is swapped quietly when the scope changes.
+ */
+export function subscribe(listener, projectId = null) {
+  listeners.set(listener, projectId)
+  rescope()
   connect()
   return () => {
     listeners.delete(listener)
     if (!listeners.size) disconnect()
+    else rescope()
   }
 }
 
