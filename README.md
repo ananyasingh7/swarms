@@ -74,6 +74,8 @@ The older fixed-role form (`roles:` with worker/researcher/verifier kinds, see
 `{harness, model, provider}`. `fallback` lists are optional; team members fail over to the
 team's other models first, closest in strength.
 
+- `merge_same_provider` (default `false`): with `merge: auto`, merge an approved review even when the verifier shared the author's provider, instead of stalling for the chief. A `verdict` event records the shared provider.
+
 ### Worktree setup and check commands
 
 Two optional `policy` fields keep agents from rediscovering the project's environment on every

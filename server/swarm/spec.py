@@ -206,6 +206,9 @@ class Policy(BaseModel):
     run_timeout_minutes: float = Field(default=60, gt=0)
     daily_budget_usd: dict[str, float] = {}
     merge: MergeMode = MergeMode.AUTO
+    # In auto merge mode, merge a passing review even when the verifier shares the author's
+    # provider (e.g. quota failover left one provider). The verdict event still records it.
+    merge_same_provider: bool = False
     checks: list[str] = []
     # Shell commands run once in a brand-new task worktree, before its agent starts (dependency
     # install, venv link). Output is recorded as a `worktree_setup` event. A failure is logged
