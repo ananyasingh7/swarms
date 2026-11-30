@@ -34,14 +34,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-# ruff: noqa: E402  (the swarm package is imported after sys.path points at server/)
-SCRIPTS_DIR = Path(__file__).resolve().parent
-SERVER_DIR = SCRIPTS_DIR.parent / "server"
-sys.path.insert(0, str(SERVER_DIR))
-
 import asyncpg
 import uvicorn
 
+from bench_paths import SERVER_DIR
 from swarm import prompts
 from swarm.adapters import build_registry
 from swarm.adapters.base import HarnessAdapter
@@ -55,6 +51,7 @@ from swarm.runner import Runner
 from swarm.spec import ProjectSpec, RoleKind
 from swarm.store.db import Store
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
 BASELINE_PATH = SCRIPTS_DIR / "regression_baseline.json"
 DEFAULT_DSN = "postgresql://localhost/swarm_bench"
 TOLERANCE_PCT = 10.0
@@ -190,8 +187,12 @@ async def open_plane(dsn: str, tmp: Path, harnesses: frozenset[str] | None = Non
     app = build_app(Services(store, bus, quota, dispatcher), None)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     serving = asyncio.create_task(server.serve())
-    while not server.started:  # noqa: ASYNC110
+    for _ in range(250):  # up to five seconds
+        if server.started:
+            break
         await asyncio.sleep(0.02)
+    else:
+        raise RuntimeError("the control plane API did not start")
     try:
         yield Plane(store, dispatcher, tmp)
     finally:
@@ -592,7 +593,7 @@ def render(report: dict[str, Any]) -> str:
 
 def _check_dsn(dsn: str) -> str | None:
     name = urlparse(dsn).path.lstrip("/")
-    if not (name.endswith("_bench") or name.endswith("_test")):
+    if not name.endswith(("_bench", "_test")):
         return f"refusing to drop the schema of {name!r}: use a database named *_bench or *_test"
     return None
 

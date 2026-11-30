@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ DSN = os.environ.get("SWARM_TEST_DSN", "postgresql://localhost/swarm_test")
 
 
 def _load_bench():
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))  # the bench imports its sibling bench_paths
     spec = importlib.util.spec_from_file_location(
         "regression_bench", SCRIPTS / "regression_bench.py"
     )

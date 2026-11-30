@@ -78,6 +78,10 @@ to catch prompt and handoff bloat. They say nothing about model quality or real 
 Exit codes: `0` pass, `1` regression, `2` setup error (missing baseline, bad database name, DB down).
 Prompt-byte changes are printed as a note by the script, and they fail the pytest, which pins them.
 
+Where the baseline came from: it was recorded on this branch (`swarm/t_cc919a9b`, main plus the
+bench commits), not on main. Main does not report fake-agent tokens, so the numbers cannot be
+reproduced there; they are reproducible on any branch with these commits.
+
 Current baseline (fake mode, 4/4 passed):
 
 | case | input | cached | output | total | turns |
@@ -91,6 +95,10 @@ Current baseline (fake mode, 4/4 passed):
 By kind: chief 8,821 · work 2,143 · verify 2,404.
 
 ## Usage
+
+`scripts/` has its own `ruff.toml` that extends the server's lint and format rules, and
+`scripts/bench_paths.py` puts `server/` on `sys.path` before the `swarm` imports. Lint with either
+`ruff check scripts/` from the repo root or `cd server && ruff check ../scripts/`; both use the same rules.
 
 ```bash
 # throwaway database: the run drops its public schema, so the name must end in _bench or _test
