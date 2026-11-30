@@ -61,6 +61,16 @@ class RunUsage:
     cost_usd: float | None = None
     cost_source: str = "unknown"  # reported | estimated | unknown
 
+    def as_turn(self) -> TurnUsage:
+        """This usage as one model call, for a stream whose line is one call."""
+        return TurnUsage(
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
+            cache_read_tokens=self.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens,
+            reasoning_tokens=self.reasoning_tokens,
+        )
+
     def __add__(self, other: RunUsage) -> RunUsage:
         cost = _sum_optional(self.cost_usd, other.cost_usd)
         return RunUsage(
@@ -80,6 +90,24 @@ class RunUsage:
 def count(value: Any) -> int:
     """A token count as reported; anything missing or non-numeric counts as zero."""
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+@dataclass(frozen=True)
+class TurnUsage:
+    """One model call (an assistant message) as the stream reported it. message_id groups the
+    stream lines of one message (Claude emits one line per content block); None = one line is
+    one call. input_tokens is uncached, as in RunUsage."""
+
+    message_id: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+
+    def context_tokens(self) -> int:
+        """Prompt tokens this call sent: uncached input plus both cache counts."""
+        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
 
 
 def _sum_optional[Number: int | float](left: Number | None, right: Number | None) -> Number | None:
@@ -106,6 +134,9 @@ class AgentEvent:
     quota: QuotaSample | None = None
     # Not part of payload(): the runner sums these per run into run_usage.
     usage: RunUsage | None = None
+    # Not part of payload() and not published: one model call, kept per run in run_turns.
+    # Events of kind "turn" carry only this.
+    turn: TurnUsage | None = None
 
     def payload(self) -> dict[str, Any]:
         out = dict(self.data)

@@ -96,13 +96,17 @@ class OpenCodeAdapter(HarnessAdapter):
                 )
             return events
         if kind == "step_finish":
-            return [
+            step = step_usage(part)
+            events = [
                 AgentEvent(
                     "usage",
                     {"cost_usd": part.get("cost"), "tokens": part.get("tokens")},
-                    usage=step_usage(part),
+                    usage=step,
                 )
             ]
+            if step is not None:
+                events.append(AgentEvent("turn", turn=step.as_turn()))
+            return events
         if kind == "error":
             error = event.get("error") or {}
             message = error.get("data", {}).get("message") if isinstance(error, dict) else None

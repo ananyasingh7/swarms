@@ -79,6 +79,12 @@ async def _seed(store: Store) -> None:
             cost,
             source,
         )
+    # r1's two model calls: context 95 then 135 (input + cache_read + cache_write).
+    await pool.execute(
+        "INSERT INTO run_turns (run_id, turn, input_tokens, output_tokens, cache_read_tokens, "
+        "cache_write_tokens, reasoning_tokens) VALUES ('r1', 1, 10, 3, 85, 0, 1), "
+        "('r1', 2, 5, 2, 120, 10, 1)"
+    )
     await pool.execute(
         "INSERT INTO audit_log (actor, actor_kind, action, project_id, status, duration_ms) "
         "VALUES ('local', 'user', 'POST /api/projects/p1/goal', 'p1', 500, 40)"
@@ -121,6 +127,25 @@ async def test_report_numbers_match_seeded_runs(store: Store):
         }
     ]
     assert tasks["summary"]["tasks"] == 1
+
+    turns = _section(report, "turns")
+    assert turns["status"] == "ok"
+    assert turns["rows"] == [
+        {
+            "harness": "claude",
+            "runs_with_turns": 1,
+            "turns": 2,
+            "avg_turns_per_run": 2.0,
+            "avg_context_per_turn": 115,
+            "p50_context_per_turn": 115,
+            "p95_context_per_turn": 133,
+            "avg_output_per_turn": 3,
+            "avg_reasoning_per_turn": 1,
+            "avg_first_turn_context": 95,
+            "avg_last_turn_context": 135,
+        }
+    ]
+    assert "turn" in metrics_report.render_markdown(report).lower()
 
     chief = _section(report, "chief_per_tick")
     assert chief["rows"][0]["session"] == "resumed"

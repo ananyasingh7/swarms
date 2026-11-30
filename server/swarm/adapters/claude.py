@@ -11,6 +11,7 @@ from swarm.adapters.base import (
     QuotaSample,
     RunSpec,
     RunUsage,
+    TurnUsage,
     clip,
     count,
     error_event,
@@ -76,6 +77,23 @@ def claude_usage(result: dict, source: str) -> RunUsage | None:
     )
 
 
+def claude_turn(message: dict) -> TurnUsage | None:
+    """One assistant message's usage. Claude streams a message as one line per content block,
+    all under the same message id, so the runner keeps one turn per id."""
+    usage = message.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    message_id = message.get("id")
+    return TurnUsage(
+        message_id=message_id if isinstance(message_id, str) else None,
+        input_tokens=count(usage.get("input_tokens")),
+        output_tokens=count(usage.get("output_tokens")),
+        cache_read_tokens=count(usage.get("cache_read_input_tokens")),
+        cache_write_tokens=count(usage.get("cache_creation_input_tokens")),
+        reasoning_tokens=count((usage.get("output_tokens_details") or {}).get("thinking_tokens")),
+    )
+
+
 class ClaudeAdapter(HarnessAdapter):
     name = "claude"
     supports_system_prompt = True
@@ -135,7 +153,12 @@ class ClaudeAdapter(HarnessAdapter):
                 )
             ]
         if kind == "assistant":
-            return self._content(event.get("message", {}).get("content", []))
+            message = event.get("message", {})
+            events = self._content(message.get("content", []))
+            turn = claude_turn(message)
+            if turn is not None:
+                events.append(AgentEvent("turn", turn=turn))
+            return events
         if kind == "user":
             return [
                 AgentEvent(
