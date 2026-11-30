@@ -2,6 +2,9 @@
 # ABOUTME: Its rate_limit_event carries real per-window utilization, our best quota signal.
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from swarm.adapters.base import (
     AgentEvent,
     HarnessAdapter,
@@ -18,16 +21,33 @@ from swarm.adapters.base import (
 ACCOUNT = "anthropic"
 
 # Not --bare: it skips the same things but refuses subscription OAuth.
+# `project,local` drops the user's settings (hooks, plugins, skills) but keeps the worktree's own.
 ISOLATION_FLAGS = [
     "--strict-mcp-config",
     "--disable-slash-commands",
     "--exclude-dynamic-system-prompt-sections",
+    "--setting-sources",
+    "project,local",
 ]
+# Auto-memory injects MEMORY.md into every turn. Off for all isolated runs, chief included:
+# RunSpec cannot tell a chief run apart, and the chief's own prompt carries its state.
+AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+CLAUDE_MD_NAMES = ("CLAUDE.md", "CLAUDE.local.md")
 # Swarm is the supervisor; a nested subagent rereads the repo in a fresh context. The tool is
 # `Agent` in 2.1.x; `Task` is its older name, still accepted as an alias.
 NO_SUBAGENT_FLAGS = ["--disallowedTools", "Agent,Task"]
 # Claude Code reads this env var to turn auto-compaction off (manual /compact still works).
 AUTOCOMPACT_OFF_ENV = "DISABLE_AUTO_COMPACT"
+
+
+def ancestor_claude_mds(cwd: Path) -> list[str]:
+    """CLAUDE.md files outside the run's worktree: the user's global one and every ancestor's
+    (worktrees live under ~/swarm-data, so ~/CLAUDE.md is an ancestor). The repo's own files
+    sit inside cwd and are not listed, so they still load."""
+    directories = [*cwd.parents, *cwd.resolve().parents]
+    paths = {str(directory / name) for directory in directories for name in CLAUDE_MD_NAMES}
+    paths.add(str(Path.home() / ".claude" / "CLAUDE.md"))
+    return sorted(paths)
 
 
 def claude_usage(result: dict, source: str) -> RunUsage | None:
@@ -71,7 +91,8 @@ class ClaudeAdapter(HarnessAdapter):
             "--dangerously-skip-permissions",
         ]
         if spec.isolate:
-            argv += ISOLATION_FLAGS
+            excludes = {"claudeMdExcludes": ancestor_claude_mds(spec.cwd)}
+            argv += [*ISOLATION_FLAGS, "--settings", json.dumps(excludes)]
         if not spec.subagents:
             argv += NO_SUBAGENT_FLAGS
         if spec.model:
@@ -88,7 +109,12 @@ class ClaudeAdapter(HarnessAdapter):
 
     def env(self, spec: RunSpec, openrouter_key: str | None) -> dict[str, str]:
         # --autocompact has no "off" value; the env var is Claude Code's switch.
-        return {AUTOCOMPACT_OFF_ENV: "1"} if spec.autocompact == "off" else {}
+        env: dict[str, str] = {}
+        if spec.autocompact == "off":
+            env[AUTOCOMPACT_OFF_ENV] = "1"
+        if spec.isolate:
+            env[AUTO_MEMORY_OFF_ENV] = "1"
+        return env
 
     def parse_line(self, line: str, account: str) -> list[AgentEvent]:
         event = try_json(line)
