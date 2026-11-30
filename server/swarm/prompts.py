@@ -10,9 +10,9 @@ from swarm.spec import ProjectSpec, RoleKind
 # Caps bound the text one agent hands to another. The full text stays in the store; the prompt
 # says where it is when it is cut.
 DEPENDENCY_LIMIT = 3
-DEPENDENCY_CHARS = 1500
+DEPENDENCY_CHARS = 600
 MESSAGE_CHARS = 1000
-CHECKPOINT_CHARS = 4000
+CHECKPOINT_CHARS = 1500
 # A fresh chief session gets the project's latest checkpoint, clipped; each news line is clipped
 # so a long task summary does not repeat in every tick.
 CHIEF_SEED_CHARS = 1000
