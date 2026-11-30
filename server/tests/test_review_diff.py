@@ -1,0 +1,110 @@
+# ABOUTME: Tests that review prompts carry a capped diff (full stat, cut hunks marked) and that
+# ABOUTME: reviews get two turns by default before a fresh reviewer takes over.
+import os
+import subprocess
+from pathlib import Path
+
+from swarm import gitops, prompts
+from swarm.spec import ProjectSpec
+
+SPEC_YAML = """
+project: demo
+repo: /tmp/demo-repo
+goal: build a thing
+chief: {harness: claude, model: opus, fallback: ["codex", "hermes:grok-4.6"]}
+roles:
+  - {name: builder, kind: worker, count: 1, harness: claude, model: sonnet}
+  - {name: verify, kind: verifier, count: 1, harness: codex, model: gpt}
+"""
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@localhost",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@localhost",
+}
+
+
+def git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, env={**os.environ, **IDENTITY}
+    )
+
+
+def branch_with_files(tmp_path: Path, files: dict[str, str]) -> Path:
+    """A repo on `main` plus a `feature` branch that adds `files` in one commit."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("base\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "chore: base")
+    git(repo, "checkout", "-q", "-b", "feature")
+    for name, text in files.items():
+        (repo / name).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "feat: add files")
+    return repo
+
+
+async def test_short_diff_is_returned_whole_without_marker(tmp_path):
+    repo = branch_with_files(tmp_path, {"calc.py": "def add(a, b):\n    return a + b\n"})
+    diff = await gitops.diff_excerpt(repo, "main")
+    assert "+    return a + b" in diff
+    assert "truncated" not in diff
+
+
+async def test_long_diff_keeps_first_lines_and_says_how_many_were_cut(tmp_path):
+    body = "".join(f"line {i}\n" for i in range(1000))
+    repo = branch_with_files(tmp_path, {"big.txt": body})
+    diff = await gitops.diff_excerpt(repo, "main", max_lines=400)
+    kept = diff.splitlines()
+    assert kept[0].startswith("diff --git a/big.txt")
+    assert kept[-1].startswith("[diff truncated: ") and kept[-1].endswith(" more lines not shown]")
+    assert "+line 0" in diff
+    assert "+line 990" not in diff
+    # 400 diff lines plus the one marker line.
+    assert len(kept) == 401
+
+
+async def test_one_huge_line_is_clipped_by_characters_and_marked(tmp_path):
+    repo = branch_with_files(tmp_path, {"min.js": "x" * 50_000 + "\n"})
+    diff = await gitops.diff_excerpt(repo, "main", max_chars=1000)
+    assert diff.endswith("more characters not shown]")
+    assert len(diff) < 1200
+
+
+async def test_missing_worktree_has_a_plain_placeholder(tmp_path):
+    assert await gitops.diff_excerpt(tmp_path / "absent", "main") == "(no worktree yet)"
+
+
+def review_text(diff: str, progress: str = "Diff stat:\n a/x | 1 +") -> str:
+    original = {"id": "t_0000beef", "title": "Fix add()", "description": "D", "summary": "ok"}
+    return prompts.review_prompt(
+        original,
+        "main",
+        "swarm/t_0000beef",
+        progress,
+        diff,
+        agent_id="verify-1",
+        goal="build a thing",
+    )
+
+
+def test_review_prompt_embeds_capped_diff_and_full_stat_with_full_diff_only_when_cut():
+    text = review_text("+return a + b", progress="Diff stat:\n src/every/path.py | 2 ++")
+    assert "src/every/path.py" in text
+    assert "+return a + b" in text
+    assert "Run `git diff main...HEAD` only if it says truncated" in text
+    assert "Build and test, then record your verdict." in text
+    assert 'swarmctl verdict approve --notes "..."' in text
+
+
+def test_review_prompt_keeps_the_marker_from_the_excerpt():
+    text = review_text("+a\n[diff truncated: 600 more lines not shown]")
+    assert "[diff truncated: 600 more lines not shown]" in text
+
+
+def test_reviews_get_two_turns_by_default():
+    spec = ProjectSpec.from_yaml(SPEC_YAML)
+    assert spec.policy.max_review_turns == 2

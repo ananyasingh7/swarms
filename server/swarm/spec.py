@@ -199,7 +199,7 @@ class Policy(BaseModel):
     max_attempts_per_task: int = Field(default=6, ge=1)
     max_turns_per_task: int = Field(default=12, ge=1)
     # A reviewer that ends this many turns without `swarmctl verdict` is replaced.
-    max_review_turns: int = Field(default=3, ge=1)
+    max_review_turns: int = Field(default=2, ge=1)
     run_timeout_minutes: float = Field(default=60, gt=0)
     daily_budget_usd: dict[str, float] = {}
     merge: MergeMode = MergeMode.AUTO

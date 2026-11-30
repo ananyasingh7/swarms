@@ -133,6 +133,30 @@ async def progress_summary(path: Path, base: str) -> str:
     return "\n\n".join(parts)
 
 
+# Diff lines a review prompt carries. The full stat in the progress summary still lists every path.
+REVIEW_DIFF_LINES = 400
+REVIEW_DIFF_CHARS = 40_000
+
+
+async def diff_excerpt(
+    path: Path, base: str, max_lines: int = REVIEW_DIFF_LINES, max_chars: int = REVIEW_DIFF_CHARS
+) -> str:
+    """The start of `base...HEAD` as a unified diff, cut at whole lines and marked when cut."""
+    if not (path / ".git").exists():
+        return "(no worktree yet)"
+    diff = await git(path, "diff", "--no-color", "--no-ext-diff", f"{base}...HEAD", check=False)
+    if not diff:
+        return "(empty diff)"
+    lines = diff.splitlines()
+    if len(lines) > max_lines:
+        kept = "\n".join(lines[:max_lines])
+        return f"{kept}\n[diff truncated: {len(lines) - max_lines} more lines not shown]"
+    if len(diff) > max_chars:
+        cut_chars = len(diff) - max_chars
+        return f"{diff[:max_chars]}\n[diff truncated: {cut_chars} more characters not shown]"
+    return diff
+
+
 async def commits_ahead(path: Path, base: str) -> int:
     output = await git(path, "rev-list", "--count", f"{base}..HEAD", check=False)
     try:

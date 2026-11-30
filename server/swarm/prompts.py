@@ -299,7 +299,14 @@ def handoff_briefing(
 
 
 def review_prompt(
-    original: dict, base: str, branch: str, git_progress: str, *, agent_id: str, goal: str
+    original: dict,
+    base: str,
+    branch: str,
+    git_progress: str,
+    diff: str,
+    *,
+    agent_id: str,
+    goal: str,
 ) -> str:
     return (
         f"You are {agent_id}. Project goal: {goal}\n\n"
@@ -307,7 +314,9 @@ def review_prompt(
         f"Original task description:\n{original['description'] or '(none)'}\n\n"
         f"Author's summary:\n{original.get('summary') or '(none)'}\n\n"
         f"Branch {branch} vs {base}:\n{git_progress}\n\n"
-        f"Inspect with `git diff {base}...HEAD`, build and test, then record your verdict. "
+        f"Diff against {base} (capped; the stat above lists every file):\n{diff}\n\n"
+        f"Read the diff. Run `git diff {base}...HEAD` only if it says truncated and you need "
+        "the cut part. Build and test, then record your verdict. "
         "Writing it in your reply is not enough: the swarm only sees it when you run "
         '`swarmctl verdict approve --notes "..."` or `swarmctl verdict reject --notes "..."`.'
     )
