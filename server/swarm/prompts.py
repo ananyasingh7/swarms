@@ -100,11 +100,13 @@ How to delegate:
 """
 
 
-def role_instructions(spec: ProjectSpec, role_name: str, kind: str, agent_id: str) -> str:
-    """The stable, per-agent instructions. Sent as a system prompt where the harness allows."""
+def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
+    """The stable instructions for a role. Identical for every agent of that role in a project,
+    so the harness can share one cached system prefix. Agent id and goal travel in the user turn
+    (task_prompt, review_prompt, chief_prompt)."""
     header = (
-        f"You are {agent_id}, the {role_name} ({kind}) in an autonomous agent swarm working on "
-        f"project '{spec.project}'.\nProject goal: {spec.goal}\n"
+        f"You are the {role_name} ({kind}) in an autonomous agent swarm working on "
+        f"project '{spec.project}'. Your agent id and the project goal are in your user message.\n"
     )
     if kind == RoleKind.CHIEF:
         body = (
@@ -114,8 +116,8 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str, agent_id: st
             "re-plan when tasks fail. Each task gets its own git branch and worktree; tasks "
             "that touch the same files should depend on each other instead of running in "
             "parallel. You are self-aware about the swarm's capacity: check quota and swap an "
-            "agent's harness/model (including your own, agent id "
-            f"{agent_id}) when one is struggling, slow, or out of quota. Merges happen "
+            "agent's harness/model (including your own) when one is struggling, slow, or out "
+            "of quota. Merges happen "
             "automatically after a verifier approves and checks pass. When the goal is met, "
             "run `swarmctl project done`.\n"
             f"Repository: {spec.repo} (base branch {spec.base_branch}). You may read it.\n"
@@ -176,15 +178,22 @@ def task_prompt(
     handoff: str | None,
     continuing: bool,
     dependencies: list[dict] | None = None,
+    *,
+    agent_id: str,
+    goal: str,
 ) -> str:
+    # The goal is repeated on resumed turns so a goal edit still reaches a continuing session.
+    goal_line = f"Project goal: {goal}\n"
     if continuing:
         text = (
             "Continue the task. Address the messages below first if there are any. When the "
             "work is complete, verify it and run `swarmctl done --summary`. If you are blocked, "
             "run `swarmctl fail --reason`.\n"
+            f"{goal_line}"
         )
         return text + ("\n" + _messages_block(messages) if messages else "")
     parts = [
+        f"You are {agent_id}. {goal_line}",
         f"Task {task['id']}: {task['title']}\n",
         f"{task['description']}\n" if task["description"] else "",
         f"Worktree: {worktree} (branch {branch}, based on {base}).\n",
@@ -230,8 +239,11 @@ def handoff_briefing(
     return "\n".join(lines) + "\n"
 
 
-def review_prompt(original: dict, base: str, branch: str, git_progress: str) -> str:
+def review_prompt(
+    original: dict, base: str, branch: str, git_progress: str, *, agent_id: str, goal: str
+) -> str:
     return (
+        f"You are {agent_id}. Project goal: {goal}\n\n"
         f"Review task {original['id']}: {original['title']}\n\n"
         f"Original task description:\n{original['description'] or '(none)'}\n\n"
         f"Author's summary:\n{original.get('summary') or '(none)'}\n\n"
@@ -268,6 +280,7 @@ def stand_in_review(model: str, since: datetime, until: datetime, decided: list[
 
 def chief_prompt(
     spec: ProjectSpec,
+    agent_id: str,
     status_digest: str,
     news: list[str],
     messages: list[dict],
@@ -275,7 +288,7 @@ def chief_prompt(
     stand_in: str | None = None,
 ) -> str:
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-    parts = [f"Chief tick at {now}."]
+    parts = [f"Chief tick at {now}. You are {agent_id}."]
     if stand_in:
         parts.append(stand_in)
     if first:

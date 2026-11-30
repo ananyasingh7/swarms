@@ -717,13 +717,20 @@ class Dispatcher:
             resume = await self._task_session(agent["id"], task["id"], target)
         messages = await self.store.pending_messages(agent["id"])
         instructions = prompts.role_instructions(
-            spec, agent["role"], self._effective_kind(agent, task, original), agent["id"]
+            spec, agent["role"], self._effective_kind(agent, task, original)
         )
         if original and resume:
             prompt = prompts.verdict_nudge(original)
         elif original:
             progress = await gitops.progress_summary(path, spec.base_branch)
-            prompt = prompts.review_prompt(original, spec.base_branch, branch, progress)
+            prompt = prompts.review_prompt(
+                original,
+                spec.base_branch,
+                branch,
+                progress,
+                agent_id=agent["id"],
+                goal=spec.goal,
+            )
             if messages:
                 prompt += "\n\n" + "\n".join(f"Message: {m['body']}" for m in messages)
         else:
@@ -742,6 +749,8 @@ class Dispatcher:
                 handoff,
                 continuing=resume is not None,
                 dependencies=dependencies,
+                agent_id=agent["id"],
+                goal=spec.goal,
             )
         await self.store.mark_delivered([m["id"] for m in messages])
         await self.store.update_task(
@@ -840,6 +849,7 @@ class Dispatcher:
         messages = await self.store.pending_messages(chief["id"])
         prompt = prompts.chief_prompt(
             spec,
+            chief["id"],
             status_text,
             [self._describe(n) for n in news],
             messages,
@@ -864,7 +874,7 @@ class Dispatcher:
             kind="chief",
             target=target,
             prompt=prompt,
-            instructions=prompts.role_instructions(spec, CHIEF_ROLE, RoleKind.CHIEF, chief["id"]),
+            instructions=prompts.role_instructions(spec, CHIEF_ROLE, RoleKind.CHIEF),
             cwd=home,
             resume_session=resume,
             timeout_minutes=min(spec.policy.run_timeout_minutes, 30),
