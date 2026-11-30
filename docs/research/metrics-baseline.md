@@ -7,7 +7,7 @@ dashboard load and poll. Read-only research; no code changed.
 ## TL;DR
 
 - **Tokens are not stored.** The only per-run spend number is `runs.cost_usd`. Token counts
-  arrive from three of the seven harnesses and are dropped (Claude, the primary harness) or
+  arrive from four of the seven harnesses (Claude, Codex, OpenCode, Hermes). Claude, the primary harness, drops its counts; the other three keep them only as raw data, or
   kept only as raw JSON inside `events.payload` (Codex, OpenCode, Hermes).
 - **Latency is measured for agent and mutating API calls only** (`audit_log.duration_ms`).
   GET requests, which is all dashboard polling, are not timed. No p50/p95 is computed anywhere.
@@ -22,7 +22,7 @@ dashboard load and poll. Read-only research; no code changed.
 
 | Table | Token / cost / time fields | Notes |
 |---|---|---|
-| `runs` (001) | `cost_usd`, `started_at`, `last_event_at`, `ended_at`, `kind` (work/chief/verify), `harness`, `model`, `account`, `status`, `exit_reason` | No token columns. `started_at` defaults to `now()` at insert (`store/db.py:313`), which is effectively spawn time. |
+| `runs` (001) | `cost_usd`, `started_at`, `last_event_at`, `ended_at`, `kind` (work/chief/verify), `harness`, `model`, `account`, `status`, `exit_reason` | No token columns. `started_at` defaults to `now()` at insert (`migrations/001_init.sql:78`; `store/db.py:313` `create_run` sets nothing), which is effectively spawn time. |
 | `run_tokens` (001) | none | Per-run bearer tokens for agent auth. Not usage. |
 | `events` (001) | `payload JSONB`, `ts` | Every adapter event is written here, including `usage` payloads with `tokens`, and codex `result.usage`. Token data exists only here, unaggregated. |
 | `tasks` (001, 002) | `attempts`, `turns`, `updated_at` | `turns` is a counter, not tokens. `updated_at` is overwritten on every change, so transition times are lost. |
@@ -38,7 +38,7 @@ dashboard load and poll. Read-only research; no code changed.
 | grok | inherits claude | 0 (no cost field in stream) | Same stream-json as claude, so dropped | Dropped | Nowhere |
 | opencode | `adapters/opencode.py` `step_finish` | `part.cost` → `usage` event → `runs.cost_usd` | `part.tokens` (raw, in event payload) | in payload | Event payload only |
 | pi | `adapters/pi.py` ~106 | `usage.cost.total` → `usage` event | Dropped | Dropped | Cost only |
-| hermes | `adapters/hermes.py` `after_run` | `estimated_cost_usd`, `cost_status` (often `unknown`, i.e. 0) | `--usage-file` JSON has `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `total_tokens`, `api_calls` | Yes | Only `total_tokens` goes into the event payload. The rest is in a temp file that is not kept. |
+| hermes | `adapters/hermes.py` `after_run` | `estimated_cost_usd`, `cost_status` (often `unknown`, i.e. 0) | `--usage-file` JSON has `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `total_tokens`, `api_calls` | Yes | Only `total_tokens` goes into the event payload. The rest is left on disk in the run's artifacts directory and is not parsed beyond `total_tokens`. |
 | agy | `adapters/agy.py` | none | none | none | nothing |
 
 Two consequences:
@@ -233,7 +233,7 @@ Code, read at commit `59aaaa6`:
 - `server/swarm/runner.py` (`handle` and cost logic ~260–270, `_supervise`, `_MAX_*` limits)
 - `server/swarm/adapters/{base,claude,codex,grok,opencode,pi,hermes,agy}.py`
 - `server/swarm/events.py`, `server/swarm/dispatcher.py` (tick 132, chief wake 807–870)
-- `server/swarm/api.py` (project view, SSE 705, WS, audit middleware 915–941)
+- `server/swarm/api.py` (project view, SSE `/stream` 677, WS 712, audit middleware 915–941)
 - `server/swarm/prompts.py`, `server/swarm/spec.py` (chief knobs 128–135), `config.py:33`
 - `web/src/app/page.js`, `web/src/components/{Pages,Details,Performance,System}.js`,
   `web/src/components/useSwarm.js`, `web/src/lib/{api,live}.mjs`
