@@ -1,5 +1,7 @@
 # ABOUTME: Control plane settings, overridable through SWARM_* environment variables
-# ABOUTME: or ~/swarm-data/.env. Paths, ports, database, and polling cadences live here.
+# ABOUTME: or ~/swarm-data/.env (SWARM_ENV_FILE moves that file). Paths, ports, database, and
+# ABOUTME: polling cadences live here.
+import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -7,10 +9,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DATA_DIR = Path.home() / "swarm-data"
 
 
+def env_file_path() -> str:
+    """Staging runs point this at a file that does not exist, so prod's .env is never read."""
+    return os.environ.get("SWARM_ENV_FILE", str(DATA_DIR / ".env"))
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_prefix="SWARM_", env_file=str(DATA_DIR / ".env"), extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_prefix="SWARM_", env_file=env_file_path(), extra="ignore")
 
     data_dir: Path = DATA_DIR
     database_url: str = "postgresql://localhost/swarm"

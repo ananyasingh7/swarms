@@ -48,4 +48,5 @@ pytest                      # unit + Postgres + live-API flows with scripted fak
 ruff check . && ruff format --check .
 cd ../web && npm test && npm run lint && npm run build
 ./scripts/install-service.sh   # restart the service after server or UI changes
+./scripts/staging.sh up; ./scripts/staging.sh seed; ./scripts/staging.sh down  # smoke test on :8799 (docs/staging.md)
 ```

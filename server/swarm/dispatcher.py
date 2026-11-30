@@ -484,11 +484,16 @@ class Dispatcher:
             role = spec.role(agent["role"])
             own = role.fallback if role else []
         tier = self.tier_of(spec, agent)
-        return candidates(
+        options = candidates(
             [*own, *FAILOVER_PAIRS.get(tier, ()), *self._ranked_pool(spec, tier)],
             spec.default_fallback,
             DEFAULT_CATALOG,
         )
+        if agent_target(agent).harness == "fake":
+            # The scripted test harness must never spill onto paid providers, even when a
+            # smoke run fails: only its own fallbacks are kept.
+            return [target for target in options if target.harness == "fake"]
+        return options
 
     def _ranked_pool(self, spec: ProjectSpec, tier: str) -> list[Target]:
         """Team models and the installed catalog, ordered: same tier, then stronger, then
