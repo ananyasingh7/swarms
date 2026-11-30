@@ -336,7 +336,10 @@ class Runner:
         except Exception:
             logger.exception("Run %s after_run failed", run["id"])
         if state["usage"] is not None:
-            await self.store.record_run_usage(run["id"], state["usage"])
+            try:
+                await self.store.record_run_usage(run["id"], state["usage"])
+            except Exception:
+                logger.exception("Run %s usage write failed", run["id"])
 
         kill_reason = live.kill_reason if live else None
         if kill_reason:
