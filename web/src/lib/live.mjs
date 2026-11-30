@@ -10,6 +10,7 @@ let socketScope = null
 let connected = false
 let retry = 0
 let timer = null
+let idleTimer = null // a pending disconnect, cancelled if a listener arrives first
 
 /** One project when every listener asks for the same one; otherwise every project. */
 function scope() {
@@ -59,6 +60,8 @@ function rescope() {
 
 function disconnect() {
   clearTimeout(timer)
+  clearTimeout(idleTimer)
+  idleTimer = null
   if (socket) { socket.onclose = null; socket.close(); socket = null }
   setConnected(false)
 }
@@ -73,11 +76,15 @@ if (typeof document !== 'undefined') {
  */
 export function subscribe(listener, projectId = null) {
   listeners.set(listener, projectId)
+  clearTimeout(idleTimer)
+  idleTimer = null
   rescope()
   connect()
   return () => {
     listeners.delete(listener)
-    if (!listeners.size) disconnect()
+    // Defer the empty check: a view switching projects unsubscribes, then subscribes in the same
+    // tick, and that must not drop the live indicator.
+    if (!listeners.size) idleTimer = setTimeout(() => { idleTimer = null; if (!listeners.size) disconnect() }, 0)
     else rescope()
   }
 }
