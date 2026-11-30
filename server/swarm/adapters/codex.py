@@ -12,7 +12,9 @@ from swarm.adapters.base import (
     HarnessAdapter,
     QuotaSample,
     RunSpec,
+    RunUsage,
     clip,
+    count,
     error_event,
     from_epoch,
     try_json,
@@ -41,6 +43,23 @@ def kept_settings(config_path: Path) -> dict[str, str | int | float]:
 
 def config_override(key: str, value: str | int | float) -> list[str]:
     return ["-c", f"{key}={json.dumps(value)}"]
+
+
+def turn_usage(usage: dict | None) -> RunUsage | None:
+    """OpenAI-style usage: input_tokens includes cached input, so uncached input is what is left
+    after the cache reads and writes are taken out."""
+    if not isinstance(usage, dict):
+        return None
+    cached = count(usage.get("cached_input_tokens"))
+    written = count(usage.get("cache_write_input_tokens"))
+    return RunUsage(
+        source="codex.turn",
+        input_tokens=max(0, count(usage.get("input_tokens")) - cached - written),
+        output_tokens=count(usage.get("output_tokens")),
+        cache_read_tokens=cached,
+        cache_write_tokens=written,
+        reasoning_tokens=count(usage.get("reasoning_output_tokens")),
+    )
 
 
 def rate_limit_samples(rate_limits: dict, account: str) -> list[QuotaSample]:
@@ -139,7 +158,13 @@ class CodexAdapter(HarnessAdapter):
         if kind in ("item.started", "item.completed"):
             return self._item(event.get("item", {}), kind == "item.completed", account)
         if kind == "turn.completed":
-            return [AgentEvent("result", {"success": True, "usage": event.get("usage")})]
+            return [
+                AgentEvent(
+                    "result",
+                    {"success": True, "usage": event.get("usage")},
+                    usage=turn_usage(event.get("usage")),
+                )
+            ]
         if kind == "turn.failed":
             message = str((event.get("error") or {}).get("message") or "turn failed")
             return [error_event(message, account), AgentEvent("result", {"success": False})]

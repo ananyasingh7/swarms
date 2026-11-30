@@ -237,6 +237,70 @@ def test_limit_errors_carry_their_reset_time():
     assert event.kind == "rate_limited" and event.quota.resets_at is not None
 
 
+def only_usage(events):
+    [usage] = [event.usage for event in events if event.usage is not None]
+    return usage
+
+
+def test_claude_result_usage_is_normalized(registry):
+    usage = only_usage(replay(registry["claude"], "claude.jsonl"))
+    assert usage.source == "claude.result"
+    assert (usage.input_tokens, usage.output_tokens) == (2, 4)
+    assert (usage.cache_read_tokens, usage.cache_write_tokens) == (9328, 19834)
+    assert (usage.api_calls, usage.api_ms) == (1, 2539)
+    assert usage.cost_usd == pytest.approx(0.1606256) and usage.cost_source == "reported"
+
+
+def test_codex_turn_usage_takes_cache_out_of_input(registry):
+    usage = only_usage(replay(registry["codex"], "codex.jsonl"))
+    # Codex's input_tokens includes the cached part, so uncached input is 22120 - 15232.
+    assert usage.source == "codex.turn"
+    assert (usage.input_tokens, usage.cache_read_tokens) == (6888, 15232)
+    assert (usage.output_tokens, usage.cache_write_tokens) == (5, 0)
+    assert usage.cost_usd is None and usage.cost_source == "unknown"
+
+
+def test_grok_inherits_claude_usage(registry):
+    usage = only_usage(replay(registry["grok"], "grok_messages.jsonl"))
+    assert usage.source == "grok.result" and usage.cost_source == "reported"
+    assert usage.cache_read_tokens == 46080 and usage.api_ms == 2762
+
+
+def test_opencode_and_pi_usage_is_per_model_call(registry):
+    steps = [e.usage for e in replay(registry["opencode"], "opencode_tool.jsonl") if e.usage]
+    assert len(steps) == 2 and all(step.api_calls == 1 for step in steps)
+    assert sum(step.cache_read_tokens for step in steps) == 16384
+    messages = [e.usage for e in replay(registry["pi"], "pi_tool.jsonl") if e.usage]
+    assert len(messages) == 2 and messages[0].input_tokens == 7507
+    # Errored messages that never reached a model carry no tokens, so they are no call.
+    errored = [e.usage for e in replay(registry["pi"], "pi.jsonl") if e.usage]
+    assert errored and all(usage.api_calls == 0 for usage in errored)
+
+
+async def test_hermes_usage_report_is_normalized(registry, tmp_path):
+    hermes = registry["hermes"]
+    run = spec(tmp_path, artifacts_dir=tmp_path)
+    argv = hermes.build_command(run)
+    usage_path = Path(argv[argv.index("--usage-file") + 1])
+    usage_path.write_text((FIXTURES / "hermes_usage.json").read_text())
+    usage = only_usage(await hermes.after_run(run, "xai", None))
+    # input_tokens (41214) includes the 20992 cache reads, so 20222 is uncached.
+    assert usage.source == "hermes.file" and usage.input_tokens == 20222
+    assert (usage.cache_read_tokens, usage.output_tokens, usage.reasoning_tokens) == (20992, 65, 42)
+    assert (usage.api_calls, usage.cost_usd, usage.cost_source) == (2, None, "unknown")
+
+
+def test_run_usage_sums_and_keeps_unknown_cost_unknown(registry):
+    from swarm.adapters.base import RunUsage
+
+    reported = RunUsage("claude.result", input_tokens=2, cost_usd=0.5, cost_source="reported")
+    unknown = RunUsage("codex.turn", input_tokens=3)
+    total = reported + unknown
+    assert (total.input_tokens, total.cost_usd, total.cost_source) == (5, 0.5, "reported")
+    assert total.source == "claude.result+codex.turn"
+    assert (unknown + unknown).cost_usd is None
+
+
 ISOLATION_FLAGS = {
     "claude": ["--strict-mcp-config", "--disable-slash-commands"],
     "grok": ["--no-memory", "--no-subagents", "--disable-web-search"],

@@ -19,7 +19,7 @@ from swarm.quota import QuotaMonitor
 from swarm.runner import Runner
 from swarm.store.db import Store
 
-# Parallel worktrees can point at their own database so their runs do not collide.
+# SWARM_TEST_DSN lets concurrent checkouts each test against their own database.
 TEST_DSN = os.environ.get("SWARM_TEST_DSN", "postgresql://localhost/swarm_test")
 
 

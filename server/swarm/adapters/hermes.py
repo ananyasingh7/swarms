@@ -9,7 +9,9 @@ from swarm.adapters.base import (
     AgentEvent,
     HarnessAdapter,
     RunSpec,
+    RunUsage,
     clip,
+    count,
     error_event,
 )
 
@@ -19,6 +21,26 @@ TOOLSETS = "terminal,file,todo"
 RESEARCH_TOOLSETS = TOOLSETS + ",web"
 
 _PROVIDER_ACCOUNTS = {"xai-oauth": "xai", "xai": "xai", "openrouter": "openrouter"}
+
+
+def report_usage(report: dict) -> RunUsage:
+    """Hermes' input_tokens includes cache reads and writes (total_tokens is input + output),
+    so uncached input is what remains after taking them out."""
+    cache_read = count(report.get("cache_read_tokens"))
+    cache_write = count(report.get("cache_write_tokens"))
+    estimated = report.get("estimated_cost_usd")
+    known = report.get("cost_status") != "unknown" and isinstance(estimated, int | float)
+    return RunUsage(
+        source="hermes.file",
+        input_tokens=max(0, count(report.get("input_tokens")) - cache_read - cache_write),
+        output_tokens=count(report.get("output_tokens")),
+        cache_read_tokens=cache_read,
+        cache_write_tokens=cache_write,
+        reasoning_tokens=count(report.get("reasoning_tokens")),
+        api_calls=count(report.get("api_calls")),
+        cost_usd=float(estimated) if known else None,
+        cost_source="estimated" if known else "unknown",
+    )
 
 
 class HermesAdapter(HarnessAdapter):
@@ -69,6 +91,7 @@ class HermesAdapter(HarnessAdapter):
                     "cost_usd": report.get("estimated_cost_usd"),
                     "tokens": report.get("total_tokens"),
                 },
+                usage=report_usage(report),
             )
         )
         failed = bool(report.get("failed")) or not report.get("completed", True)
