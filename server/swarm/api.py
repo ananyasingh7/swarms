@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.gzip import GZipMiddleware
@@ -448,8 +450,22 @@ async def create_project(body: SpecBody, svc: Services = Depends(services)):
     return _project_view(await svc.dispatcher.create_project(body.yaml))
 
 
+# Task bodies are heavy and only the task page shows them; that page fetches /tasks/{id}.
+_BOARD_HIDDEN_TASK_FIELDS = frozenset({"description", "review_notes"})
+
+
+def _json_with_etag(request: Request, payload: Any) -> Response:
+    """JSON with a weak ETag over the body: an unchanged board answers 304 with no body."""
+    body = json.dumps(jsonable_encoder(payload), separators=(",", ":"), sort_keys=True).encode()
+    etag = f'W/"{hashlib.sha256(body).hexdigest()[:32]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @ui_router.get("/projects/{project_id}")
-async def get_project(project_id: str, svc: Services = Depends(services)):
+async def get_project(project_id: str, request: Request, svc: Services = Depends(services)):
     project = await _project_or_404(svc, project_id)
     store = svc.store
     agents = await store.list_agents(project_id)
@@ -462,11 +478,14 @@ async def get_project(project_id: str, svc: Services = Depends(services)):
         agent["fixed_role"] = _fixed_role(agent["kind"])
         agent["tier"] = None if agent["kind"] == "chief" else svc.dispatcher.tier_of(spec, agent)
     active = await store.active_runs(project_id)
+    tasks = [
+        {k: v for k, v in task.items() if k not in _BOARD_HIDDEN_TASK_FIELDS}
+        for task in await store.list_tasks(project_id)
+    ]
     view = _project_view(project)
     view.update(
-        spec_yaml=project["spec_yaml"],
         agents=_clean(agents),
-        tasks=_clean(await store.list_tasks(project_id)),
+        tasks=_clean(tasks),
         active_runs=_clean(
             [
                 {k: v for k, v in run.items() if k not in ("prompt", "instructions")}
@@ -477,7 +496,13 @@ async def get_project(project_id: str, svc: Services = Depends(services)):
         messages=_clean(await store.list_messages(project_id, limit=50)),
         quota=await _quota_view(svc, project_id),
     )
-    return view
+    return _json_with_etag(request, view)
+
+
+@ui_router.get("/projects/{project_id}/spec")
+async def get_project_spec(project_id: str, svc: Services = Depends(services)):
+    project = await _project_or_404(svc, project_id)
+    return {"spec_yaml": project["spec_yaml"]}
 
 
 @ui_router.put("/projects/{project_id}/spec")

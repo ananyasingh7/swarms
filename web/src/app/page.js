@@ -112,7 +112,7 @@ export default function Home() {
   const projectId = inProjectView ? (fromRoute || lastProject) : null
   const known = projectList.some((project) => project.id === projectId)
 
-  const board = useResource(projectId && known ? `/projects/${encodeURIComponent(projectId)}` : null, { refreshMs: 8000, cached: true })
+  const board = useResource(projectId && known ? `/projects/${encodeURIComponent(projectId)}` : null, { refreshMs: 8000, cached: true, pauseWhileLive: true })
   const boardReload = board.reload
   const projectsReload = projects.reload
   const reloadAll = useCallback(() => { boardReload(); projectsReload() }, [boardReload, projectsReload])

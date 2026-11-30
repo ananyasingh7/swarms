@@ -11,8 +11,9 @@ import { batcher, onStatus, subscribe } from '../lib/live.mjs'
 // known board at once while the fresh one loads, instead of blanking the screen).
 const cache = new Map()
 
-export function useResource(path, { refreshMs = 0, cached = false } = {}) {
+export function useResource(path, { refreshMs = 0, cached = false, pauseWhileLive = false } = {}) {
   const [state, setState] = useState(() => ({ data: cached && path ? cache.get(path) ?? null : null, error: null, loading: true }))
+  const [socketLive, setSocketLive] = useState(false)
   const pathRef = useRef(path)
   pathRef.current = path
 
@@ -36,10 +37,23 @@ export function useResource(path, { refreshMs = 0, cached = false } = {}) {
   }, [path, reload, cached])
 
   useEffect(() => {
-    if (!refreshMs) return undefined
+    if (!pauseWhileLive) return undefined
+    let seenFirstStatus = false
+    // The socket's first report is its current state, which the initial load already covers. A
+    // later reconnect may have missed events, so resync once it is back.
+    return onStatus((isLive) => {
+      setSocketLive(isLive)
+      if (seenFirstStatus && isLive) reload()
+      seenFirstStatus = true
+    })
+  }, [pauseWhileLive, reload])
+
+  const polling = refreshMs > 0 && !(pauseWhileLive && socketLive)
+  useEffect(() => {
+    if (!polling) return undefined
     const timer = setInterval(() => { if (!document.hidden) reload() }, refreshMs)
     return () => clearInterval(timer)
-  }, [refreshMs, reload])
+  }, [polling, refreshMs, reload])
 
   return { ...state, reload }
 }
