@@ -400,6 +400,7 @@ class Dispatcher:
             "autocompact": policy.autocompact_for(review),
             "max_turns": policy.max_agent_turns or None,
             "subagents": policy.allow_subagents,
+            "claude_disallowed": policy.claude_disallowed_tools,
             "bash_output_max_chars": policy.bash_output_max_chars or None,
         }
 
