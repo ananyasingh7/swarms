@@ -21,7 +21,7 @@ from swarm.events import EventBus
 from swarm.policy import DEFAULT_CATALOG, candidates, choose_replacement, decide
 from swarm.quota import AccountHealth, QuotaMonitor
 from swarm.runner import Runner, RunOutcome
-from swarm.spec import MergeMode, ProjectSpec, RoleKind, Target, effort_for
+from swarm.spec import MergeMode, Policy, ProjectSpec, RoleKind, Target, effort_for
 from swarm.store.db import Store
 
 logger = logging.getLogger(__name__)
@@ -383,6 +383,16 @@ class Dispatcher:
             override = role.effort if role else None
         return effort_for(self.tier_of(spec, agent), kind, override)
 
+    @staticmethod
+    def harness_limits(policy: Policy, review: bool) -> dict:
+        """Per-run token guards from policy: Claude auto-compaction (workers compact, reviews
+        effectively never do), Grok's turn cap, and no nested subagents."""
+        return {
+            "autocompact": policy.autocompact_for(review),
+            "max_turns": policy.max_agent_turns or None,
+            "subagents": policy.allow_subagents,
+        }
+
     def _pick_agent(
         self,
         spec: ProjectSpec,
@@ -484,11 +494,16 @@ class Dispatcher:
             role = spec.role(agent["role"])
             own = role.fallback if role else []
         tier = self.tier_of(spec, agent)
-        return candidates(
+        options = candidates(
             [*own, *FAILOVER_PAIRS.get(tier, ()), *self._ranked_pool(spec, tier)],
             spec.default_fallback,
             DEFAULT_CATALOG,
         )
+        if agent_target(agent).harness == "fake":
+            # The scripted test harness must never spill onto paid providers, even when a
+            # smoke run fails: only its own fallbacks are kept.
+            return [target for target in options if target.harness == "fake"]
+        return options
 
     def _ranked_pool(self, spec: ProjectSpec, tier: str) -> list[Target]:
         """Team models and the installed catalog, ordered: same tier, then stronger, then
@@ -726,12 +741,19 @@ class Dispatcher:
             resume = await self._task_session(agent["id"], task["id"], target)
         messages = await self.store.pending_messages(agent["id"])
         role_kind = self._effective_kind(agent, task, original)
-        instructions = prompts.role_instructions(spec, agent["role"], role_kind, agent["id"])
+        instructions = prompts.role_instructions(spec, agent["role"], role_kind)
         if original and resume:
             prompt = prompts.verdict_nudge(original)
         elif original:
             progress = await gitops.progress_summary(path, spec.base_branch)
-            prompt = prompts.review_prompt(original, spec.base_branch, branch, progress)
+            prompt = prompts.review_prompt(
+                original,
+                spec.base_branch,
+                branch,
+                progress,
+                agent_id=agent["id"],
+                goal=spec.goal,
+            )
             if messages:
                 prompt += "\n\n" + "\n".join(f"Message: {m['body']}" for m in messages)
         else:
@@ -750,6 +772,8 @@ class Dispatcher:
                 handoff,
                 continuing=resume is not None,
                 dependencies=dependencies,
+                agent_id=agent["id"],
+                goal=spec.goal,
             )
         await self.store.mark_delivered([m["id"] for m in messages])
         await self.store.update_task(
@@ -776,6 +800,7 @@ class Dispatcher:
             isolate=policy.isolate_harness,
             web_search=role_kind == RoleKind.RESEARCHER,
             effort=self.effort_of(spec, agent, role_kind),
+            **self.harness_limits(policy, review=bool(original)),
         )
         return True
 
@@ -851,6 +876,7 @@ class Dispatcher:
         messages = await self.store.pending_messages(chief["id"])
         prompt = prompts.chief_prompt(
             spec,
+            chief["id"],
             status_text,
             [self._describe(n) for n in news],
             messages,
@@ -875,12 +901,13 @@ class Dispatcher:
             kind="chief",
             target=target,
             prompt=prompt,
-            instructions=prompts.role_instructions(spec, CHIEF_ROLE, RoleKind.CHIEF, chief["id"]),
+            instructions=prompts.role_instructions(spec, CHIEF_ROLE, RoleKind.CHIEF),
             cwd=home,
             resume_session=resume,
             timeout_minutes=min(spec.policy.run_timeout_minutes, 30),
             isolate=spec.policy.isolate_harness,
             effort=self.effort_of(spec, chief, RoleKind.CHIEF),
+            **self.harness_limits(spec.policy, review=False),
         )
 
     @staticmethod

@@ -126,6 +126,7 @@ async def test_report_numbers_match_seeded_runs(store: Store):
     assert chief["rows"][0]["session"] == "resumed"
     assert chief["rows"][0]["total_tokens"] == 10
     assert chief["summary"]["ticks"] == 1
+    assert chief["summary"]["ticks_per_hour"] is None  # one tick has no rate
 
     claude_cache = next(r for r in _section(report, "cache")["rows"] if r["harness"] == "claude")
     assert claude_cache["cache_hit_ratio"] == pytest.approx(155 / 185, abs=1e-4)
@@ -155,6 +156,21 @@ async def test_report_numbers_match_seeded_runs(store: Store):
 
     markdown = metrics_report.render_markdown(report)
     assert "## Tokens by run kind, harness, model" in markdown
+
+
+async def test_chief_ticks_per_hour_uses_real_span(store: Store):
+    await _seed(store)
+    # The seeded chief run started now(); add one two hours earlier so two ticks span 2h.
+    await store.pool.execute(
+        "INSERT INTO runs (id, project_id, agent_id, kind, harness, model, account, prompt, "
+        "instructions, status, started_at, ended_at) VALUES ('r6', 'p1', 'a1', 'chief', 'codex', "
+        "'gpt', 'acct', '', '', 'succeeded', now() - interval '2 hours', now() - interval '2 hours')"
+    )
+    async with store.pool.acquire() as conn:
+        report = await metrics_report.collect(conn, metrics_report.Scope("p1", None, 20))
+    summary = _section(report, "chief_per_tick")["summary"]
+    assert summary["ticks"] == 2
+    assert summary["ticks_per_hour"] == pytest.approx(1.0, abs=0.01)
 
 
 async def test_missing_table_is_reported_not_fatal(store: Store):

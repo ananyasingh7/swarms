@@ -61,8 +61,9 @@ WITH per_run AS (
 """
 
 
-# Phase timing from runs. Durations use only started_at/ended_at, so they report on a database
-# whose migrations are behind; the latency columns are added by migration 004.
+# Dispatch and first-output timestamps for the latency section. dispatched_at and first_output_at
+# come from migration 004, so on a database that is behind, latency reports not recorded.
+# Durations select only started_at/ended_at in their own CTE and still work there.
 RUN_TIMES_CTE = """
 WITH per_run AS (
     SELECT r.harness, r.started_at, r.ended_at, r.dispatched_at, r.first_output_at
@@ -190,7 +191,8 @@ async def tokens_per_task(conn: Any, scope: Scope) -> dict[str, Any]:
     "chief_per_tick",
     "Chief tokens per tick",
     "A tick is one chief run; chief_ticks is not "
-    "recorded yet, so trigger and news count are unavailable. Split by fresh vs resumed session.",
+    "recorded yet, so trigger and news count are unavailable. Split by fresh vs resumed session. "
+    "ticks_per_hour is null with fewer than 2 ticks or a span under 60s.",
 )
 async def chief_per_tick(conn: Any, scope: Scope) -> dict[str, Any]:
     rows = await conn.fetch(
@@ -214,9 +216,11 @@ async def chief_per_tick(conn: Any, scope: Scope) -> dict[str, Any]:
         RUN_CTE
         + """
         SELECT count(*) AS ticks,
-               round((count(*) / GREATEST(EXTRACT(EPOCH FROM (max(started_at)
-                     - min(started_at))) / 3600.0, 1.0 / 3600))::numeric, 2)::float
-                     AS ticks_per_hour
+               CASE WHEN count(*) >= 2
+                     AND EXTRACT(EPOCH FROM (max(started_at) - min(started_at))) >= 60
+               THEN round((count(*) / (EXTRACT(EPOCH FROM (max(started_at)
+                     - min(started_at))) / 3600.0))::numeric, 2)::float
+               END AS ticks_per_hour
         FROM per_run WHERE kind = 'chief'
         """,
         *_args(scope),

@@ -141,11 +141,11 @@ def test_candidates_dedupes_in_priority_order():
 
 def test_prompts_cover_roles_and_handoff():
     spec = ProjectSpec.from_yaml(SPEC_YAML)
-    chief = prompts.role_instructions(spec, "chief", "chief", "demo.chief-1")
-    assert "swarmctl task create" in chief and "demo.chief-1" in chief
-    verifier = prompts.role_instructions(spec, "verify", "verifier", "demo.verify-1")
+    chief = prompts.role_instructions(spec, "chief", "chief")
+    assert "swarmctl task create" in chief and "build a thing" not in chief
+    verifier = prompts.role_instructions(spec, "verify", "verifier")
     assert "swarmctl verdict" in verifier and "task create" not in verifier
-    worker = prompts.role_instructions(spec, "builder", "worker", "demo.builder-1")
+    worker = prompts.role_instructions(spec, "builder", "worker")
     assert "swarmctl done" in worker and "Never push" in worker
     briefing = prompts.handoff_briefing(
         [{"agent_id": "demo.builder-1", "harness": "claude", "model": "sonnet"}],
@@ -156,8 +156,19 @@ def test_prompts_cover_roles_and_handoff():
     )
     assert "did half" in briefing and "claude:sonnet" in briefing and "rate limit" in briefing
     task = {"id": "t_1", "title": "T", "description": "D", "review_notes": "fix tests"}
-    fresh = prompts.task_prompt(task, "/wt", "swarm/t_1", "main", [], briefing, continuing=False)
+    fresh = prompts.task_prompt(
+        task,
+        "/wt",
+        "swarm/t_1",
+        "main",
+        [],
+        briefing,
+        continuing=False,
+        agent_id="demo.builder-1",
+        goal=spec.goal,
+    )
     assert "fix tests" in fresh and "Handoff" in fresh
+    assert "demo.builder-1" in fresh and fresh.count(spec.goal) == 1
     with_deps = prompts.task_prompt(
         task,
         "/wt",
@@ -167,11 +178,37 @@ def test_prompts_cover_roles_and_handoff():
         None,
         continuing=False,
         dependencies=[{"id": "t_0", "title": "Research", "summary": "Use 30 cities"}],
+        agent_id="demo.builder-1",
+        goal=spec.goal,
     )
     assert "Use 30 cities" in with_deps
     cont = prompts.task_prompt(
-        task, "/wt", "b", "main", [{"from_agent": None, "body": "hurry"}], None, continuing=True
+        task,
+        "/wt",
+        "b",
+        "main",
+        [{"from_agent": None, "body": "hurry"}],
+        None,
+        continuing=True,
+        agent_id="demo.builder-1",
+        goal=spec.goal,
     )
-    assert "Continue the task" in cont and "hurry" in cont
-    first = prompts.chief_prompt(spec, "board", ["task_done t_1"], [], first=True)
+    assert "Continue the task" in cont and "hurry" in cont and spec.goal in cont
+    first = prompts.chief_prompt(spec, "demo.chief-1", "board", ["task_done t_1"], [], first=True)
     assert "No tasks yet" in first and "task_done t_1" in first
+    assert "You are demo.chief-1" in first and first.count(spec.goal) == 1
+
+
+def test_same_role_agents_share_byte_identical_instructions():
+    # role_instructions takes no per-agent input, so two builders (builder-1, builder-2)
+    # resolve to the same bytes and can share one cached system prefix.
+    import inspect
+
+    assert "agent_id" not in inspect.signature(prompts.role_instructions).parameters
+    spec = ProjectSpec.from_yaml(SPEC_YAML)
+    for role_name, kind in [("chief", "chief"), ("builder", "worker"), ("verify", "verifier")]:
+        first_agent = prompts.role_instructions(spec, role_name, kind)
+        second_agent = prompts.role_instructions(spec, role_name, kind)
+        assert first_agent.encode() == second_agent.encode()
+        assert "demo.builder-1" not in first_agent and "demo.builder-2" not in first_agent
+        assert spec.goal not in first_agent

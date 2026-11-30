@@ -93,6 +93,11 @@ def main() -> int:
         emit("text", text="planned")
         emit("result", success=True)
         return 0
+    if mode == "idle":
+        # A chief with nothing to plan: answers without creating tasks (staging smoke runs).
+        emit("text", text="nothing to plan")
+        emit("result", success=True)
+        return 0
     if mode == "mute-review":
         # A reviewer that writes its verdict in prose and never records it.
         emit("text", text="Verdict: approve. Looks good.")

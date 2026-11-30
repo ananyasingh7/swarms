@@ -1,6 +1,7 @@
-# ABOUTME: Shared fixtures: a clean swarm_test database, and a live control plane on a free
+# ABOUTME: Shared fixtures: a clean per-checkout swarm_test_<hash> database, and a live control plane on a free
 # ABOUTME: port so scripted fake agents can call swarmctl exactly like real ones.
 import asyncio
+import hashlib
 import os
 import socket
 import sys
@@ -19,12 +20,40 @@ from swarm.quota import QuotaMonitor
 from swarm.runner import Runner
 from swarm.store.db import Store
 
-# SWARM_TEST_DSN lets concurrent checkouts each test against their own database.
-TEST_DSN = os.environ.get("SWARM_TEST_DSN", "postgresql://localhost/swarm_test")
+SERVER_DIR = Path(__file__).resolve().parent.parent
+
+# Fake agents and the swarmctl shim run as `python -m swarm...` from a task worktree. Without
+# an absolute path here they import whatever checkout the venv's editable install points at
+# (usually ~/swarm), so a branch's tests would drive another checkout's code.
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    [str(SERVER_DIR), *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
+)
+
+# Each checkout gets its own database so concurrent workers never drop each other's tables.
+# SWARM_TEST_DSN still overrides it.
+CHECKOUT_TAG = hashlib.sha256(str(SERVER_DIR).encode()).hexdigest()[:10]
+TEST_DB = f"swarm_test_{CHECKOUT_TAG}"
+TEST_DSN = os.environ.get("SWARM_TEST_DSN", f"postgresql://localhost/{TEST_DB}")
+ADMIN_DSN = "postgresql://localhost/postgres"
+
+
+async def create_database_if_missing(name: str) -> None:
+    admin = await asyncpg.connect(ADMIN_DSN)
+    try:
+        if not await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", name):
+            await admin.execute(f'CREATE DATABASE "{name}"')
+    except asyncpg.DuplicateDatabaseError:
+        pass  # another process created it between the check and the create
+    except asyncpg.UniqueViolationError:
+        pass  # same race, reported through the catalog index
+    finally:
+        await admin.close()
 
 
 @pytest.fixture
 async def store():
+    if "SWARM_TEST_DSN" not in os.environ:
+        await create_database_if_missing(TEST_DB)
     conn = await asyncpg.connect(TEST_DSN)
     await conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
     await conn.close()
