@@ -204,8 +204,14 @@ class Policy(BaseModel):
     # A reviewer that ends this many turns without `swarmctl verdict` is replaced.
     max_review_turns: int = Field(default=2, ge=1)
     run_timeout_minutes: float = Field(default=60, gt=0)
+    # Claude built-in tools denied on isolated runs (each costs schema tokens on every turn).
+    # None = the adapter's default list; [] turns the cut off.
+    claude_disallowed_tools: list[str] | None = None
     daily_budget_usd: dict[str, float] = {}
     merge: MergeMode = MergeMode.AUTO
+    # In auto merge mode, merge a passing review even when the verifier shares the author's
+    # provider (e.g. quota failover left one provider). The verdict event still records it.
+    merge_same_provider: bool = False
     checks: list[str] = []
     # Shell commands run once in a brand-new task worktree, before its agent starts (dependency
     # install, venv link). Output is recorded as a `worktree_setup` event. A failure is logged

@@ -411,6 +411,7 @@ class Dispatcher:
             "autocompact": policy.autocompact_for(review),
             "max_turns": policy.max_agent_turns or None,
             "subagents": policy.allow_subagents,
+            "claude_disallowed": policy.claude_disallowed_tools,
             "bash_output_max_chars": policy.bash_output_max_chars or None,
         }
 
@@ -1385,8 +1386,20 @@ class Dispatcher:
                 return original
             independent = run["account"] != original["author_account"]
             auto = project["merge_mode"] == MergeMode.AUTO
-            if auto and independent:
+            same_provider_ok = spec_of(project).policy.merge_same_provider
+            if auto and (independent or same_provider_ok):
                 status = "merging"
+                if not independent:
+                    await self.bus.emit(
+                        "verdict",
+                        {
+                            "note": "merged under merge_same_provider: verifier shared "
+                            "the author's provider",
+                            "verifier_account": run["account"],
+                            "author_account": original["author_account"],
+                        },
+                        **base,
+                    )
             else:
                 status = "approved"
                 why = (
