@@ -5,6 +5,8 @@ from __future__ import annotations
 from swarm.quota import AccountHealth
 
 _OPEN = ("ready", "running", "review", "approved", "merging")
+CLOSED_SHOWN = 6
+CLOSED_NOTE_CHARS = 100
 
 
 def target_label(row: dict) -> str:
@@ -58,7 +60,8 @@ def digest(
         )
     if not open_tasks:
         lines.append("- (no open tasks)")
-    for task in closed[-15:]:
-        note = (task.get("summary") or task.get("review_notes") or "")[:160].replace("\n", " ")
+    for task in closed[-CLOSED_SHOWN:]:
+        note = (task.get("summary") or task.get("review_notes") or "")[:CLOSED_NOTE_CHARS]
+        note = note.replace("\n", " ")
         lines.append(f"- {task['id']} [{task['status']}] '{task['title']}' {note}")
     return "\n".join(lines)
