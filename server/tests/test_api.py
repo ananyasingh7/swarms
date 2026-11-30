@@ -8,6 +8,7 @@ import sys
 import httpx
 import pytest
 
+from swarm.api import _clean
 from tests.conftest import project_yaml
 
 pytestmark = pytest.mark.postgres
@@ -321,3 +322,25 @@ async def test_board_etag_answers_304_until_the_board_changes(client, swarm):
     assert changed.status_code == 200
     assert changed.headers["etag"] != etag
     assert changed.json()["goal"] == "changed scope"
+
+
+async def test_board_and_listing_payloads_are_trimmed_but_equivalent(client, swarm):
+    """The board drops description/review_notes; the summary query must match get_task otherwise."""
+    await make_project(client, swarm)
+    await client.post(
+        "/api/projects/demo/tasks",
+        json={"title": "t1", "role": "builder", "description": "x" * 5000},
+    )
+    await client.post("/api/projects/demo/tasks", json={"title": "t2", "role": "builder"})
+    board = (await client.get("/api/projects/demo")).json()
+    assert len(board["tasks"]) == 2
+    full = {t["id"]: t for t in await swarm.store.list_tasks("demo")}
+    for task in board["tasks"]:
+        assert "description" not in task and "review_notes" not in task
+        expected = {
+            k: v for k, v in full[task["id"]].items() if k not in ("description", "review_notes")
+        }
+        assert task == _clean(expected)
+    listing = (await client.get("/api/projects")).json()
+    assert listing[0]["task_counts"] == {"ready": 2}
+    assert listing[0]["active_runs"] == 0

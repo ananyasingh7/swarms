@@ -433,14 +433,14 @@ def _project_view(project: dict) -> dict:
 
 @ui_router.get("/projects")
 async def list_projects(svc: Services = Depends(services)):
+    store = svc.store
+    counts = await store.task_status_counts()
+    running = await store.active_run_counts()
     out = []
-    for project in await svc.store.list_projects():
+    for project in await store.list_projects():
         view = _project_view(project)
-        tasks = await svc.store.list_tasks(project["id"])
-        view["task_counts"] = {}
-        for task in tasks:
-            view["task_counts"][task["status"]] = view["task_counts"].get(task["status"], 0) + 1
-        view["active_runs"] = len(await svc.store.active_runs(project["id"]))
+        view["task_counts"] = dict(counts.get(project["id"], {}))
+        view["active_runs"] = running.get(project["id"], 0)
         out.append(view)
     return out
 
@@ -448,10 +448,6 @@ async def list_projects(svc: Services = Depends(services)):
 @ui_router.post("/projects")
 async def create_project(body: SpecBody, svc: Services = Depends(services)):
     return _project_view(await svc.dispatcher.create_project(body.yaml))
-
-
-# Task bodies are heavy and only the task page shows them; that page fetches /tasks/{id}.
-_BOARD_HIDDEN_TASK_FIELDS = frozenset({"description", "review_notes"})
 
 
 def _json_with_etag(request: Request, payload: Any) -> Response:
@@ -478,10 +474,7 @@ async def get_project(project_id: str, request: Request, svc: Services = Depends
         agent["fixed_role"] = _fixed_role(agent["kind"])
         agent["tier"] = None if agent["kind"] == "chief" else svc.dispatcher.tier_of(spec, agent)
     active = await store.active_runs(project_id)
-    tasks = [
-        {k: v for k, v in task.items() if k not in _BOARD_HIDDEN_TASK_FIELDS}
-        for task in await store.list_tasks(project_id)
-    ]
+    tasks = await store.list_task_summaries(project_id)
     view = _project_view(project)
     view.update(
         agents=_clean(agents),

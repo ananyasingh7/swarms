@@ -34,6 +34,15 @@ def _rows(records: list[asyncpg.Record]) -> list[dict[str, Any]]:
     return [dict(record) for record in records]
 
 
+# Every tasks column except the heavy text fields (description, review_notes).
+_TASK_SUMMARY_COLUMNS = ", ".join(
+    (
+        "id", "project_id", "title", "role", "status", "depends_on", "parent_id", "review_of",
+        "assignee", "author_account", "branch", "worktree", "attempts", "turns", "summary",
+        "merge_sha", "created_by", "created_at", "updated_at", "tier", "mode", "why",
+    )
+)  # fmt: skip
+
 _TASK_FIELDS = frozenset(
     {
         "title",
@@ -290,6 +299,38 @@ class Store:
                 "SELECT * FROM tasks WHERE project_id=$1 ORDER BY created_at", project_id
             )
         )
+
+    async def list_task_summaries(self, project_id: str) -> list[dict]:
+        """Task rows without the heavy text columns (description, review_notes).
+
+        The board and the chief digest never show those, so Postgres does not send them.
+        """
+        return _rows(
+            await self.pool.fetch(
+                f"SELECT {_TASK_SUMMARY_COLUMNS} FROM tasks "
+                "WHERE project_id=$1 ORDER BY created_at",
+                project_id,
+            )
+        )
+
+    async def task_status_counts(self) -> dict[str, dict[str, int]]:
+        """{project_id: {status: count}} for every project, in one query."""
+        out: dict[str, dict[str, int]] = {}
+        for row in await self.pool.fetch(
+            "SELECT project_id, status, count(*) AS n FROM tasks GROUP BY project_id, status"
+        ):
+            out.setdefault(row["project_id"], {})[row["status"]] = row["n"]
+        return out
+
+    async def active_run_counts(self) -> dict[str, int]:
+        """{project_id: running runs} for every project, in one query."""
+        return {
+            row["project_id"]: row["n"]
+            for row in await self.pool.fetch(
+                "SELECT project_id, count(*) AS n FROM runs "
+                "WHERE status='running' GROUP BY project_id"
+            )
+        }
 
     async def update_task(self, task_id: str, **fields: Any) -> dict | None:
         unknown = set(fields) - _TASK_FIELDS
