@@ -1,0 +1,101 @@
+{
+  "cases": {
+    "doc_edit": {
+      "expected": "approved",
+      "outcome": "approved",
+      "tokens": {
+        "cache_write": 0,
+        "cached": 0,
+        "input": 3020,
+        "output": 11,
+        "total": 3031
+      },
+      "turns": 1
+    },
+    "handoff_after_ratelimit": {
+      "expected": "approved",
+      "outcome": "approved",
+      "tokens": {
+        "cache_write": 0,
+        "cached": 0,
+        "input": 3214,
+        "output": 11,
+        "total": 3225
+      },
+      "turns": 1
+    },
+    "review_known_diff": {
+      "expected": "rejected",
+      "outcome": "rejected",
+      "tokens": {
+        "cache_write": 0,
+        "cached": 0,
+        "input": 4043,
+        "output": 15,
+        "total": 4058
+      },
+      "turns": 1
+    },
+    "tiny_bugfix": {
+      "expected": "approved",
+      "outcome": "approved",
+      "tokens": {
+        "cache_write": 0,
+        "cached": 0,
+        "input": 3043,
+        "output": 11,
+        "total": 3054
+      },
+      "turns": 1
+    }
+  },
+  "mode": "fake",
+  "prompts": {
+    "instructions.builder": {
+      "bytes": 1563,
+      "sha256": "65680b3c2fa09259a48d1cfe20d6f515c464737fc5bc0a128acf369d4f1ef9d1"
+    },
+    "instructions.chief": {
+      "bytes": 2882,
+      "sha256": "9c2ae6d71ba38f34f59aaa16dbd5ff037f8d33fc9fb8ffec52acb2ed11e7abcd"
+    },
+    "instructions.verifier": {
+      "bytes": 1644,
+      "sha256": "aac1f35fd093be5fdc3db219293c326315e3cd2f2a81846963209459ed9d33da"
+    },
+    "review": {
+      "bytes": 464,
+      "sha256": "c52e1a16defcdb3fabbcd7166c36470a6e942d8cfd450f62b99a22bd38a60b83"
+    },
+    "task.continue": {
+      "bytes": 192,
+      "sha256": "b4f6ef5146da23e6d83342306ef0bb5000cceddb4a1f4aac8f8a4a7fd49cde49"
+    },
+    "task.fresh": {
+      "bytes": 164,
+      "sha256": "092a3cd04e0113ad55679ac0f9470aeca07acc875a40f79354fdd98199f41c2a"
+    },
+    "task.handoff": {
+      "bytes": 547,
+      "sha256": "cf1414ce453234a9435d6a64c53b92f71f5153600631fe5cae6a3a8ec07fcb8a"
+    },
+    "verdict_nudge": {
+      "bytes": 385,
+      "sha256": "de275e520e71aa94b0341825f31f0af665f36350c3953aa97d78c2f407d01458"
+    }
+  },
+  "schema": 1,
+  "summary": {
+    "cases": 4,
+    "passed": 4,
+    "success_rate": 1.0,
+    "tokens": {
+      "cache_write": 0,
+      "cached": 0,
+      "input": 13320,
+      "output": 48,
+      "total": 13368
+    },
+    "turns": 4
+  }
+}
