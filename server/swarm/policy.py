@@ -84,12 +84,20 @@ class ResumeChoice:
     reason: str  # warm | small | cold-large | cold-unknown-size | no-end-time
 
 
-def session_context_tokens(usage: dict | None) -> int | None:
-    """The transcript size a resume re-sends, estimated from the session's last run: its
-    prompt tokens (uncached + cache read + cache write) per model call. None = not recorded."""
+def _prompt_tokens(row: dict) -> int:
+    return row["input_tokens"] + row["cache_read_tokens"] + row["cache_write_tokens"]
+
+
+def session_context_tokens(usage: dict | None, last_turn: dict | None = None) -> int | None:
+    """The transcript size a resume re-sends, estimated from the session's last run. A run's
+    context grows with every model call, so its last call (last_turn, one run_turns row) is
+    the true size; without per-turn rows it falls back to the run's mean prompt tokens per
+    model call. None = not recorded."""
+    if last_turn is not None and _prompt_tokens(last_turn) > 0:
+        return _prompt_tokens(last_turn)
     if not usage:
         return None
-    prompt = usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
+    prompt = _prompt_tokens(usage)
     if prompt <= 0:
         return None
     return prompt // max(usage["api_calls"], 1)
@@ -101,13 +109,15 @@ def resume_choice(
     policy: Policy,
     now: datetime,
     max_tokens: int | None = None,
+    last_turn: dict | None = None,
 ) -> ResumeChoice:
     """Resume a session only while its prompt cache is warm, or while its transcript is
     smaller than the fixed prefix a fresh start would pay anyway. A cold resume of a large
     transcript costs more than a fresh session with a checkpoint briefing. max_tokens (when
     set and a size is recorded) refuses any resume whose transcript has grown past it, warm or
-    not, so a long-lived session cannot keep growing."""
-    tokens = session_context_tokens(usage)
+    not, so a long-lived session cannot keep growing. last_turn (the run's last model call)
+    gives the size; see session_context_tokens."""
+    tokens = session_context_tokens(usage, last_turn)
     if max_tokens and tokens is not None and tokens >= max_tokens:
         return ResumeChoice(False, "context-cap")
     last_request = last_run.get("ended_at") or last_run.get("last_event_at")

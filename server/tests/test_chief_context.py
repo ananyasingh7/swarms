@@ -48,9 +48,9 @@ def test_unknown_size_is_not_capped():
     assert choice.reason == "warm"
 
 
-def test_chief_cap_defaults_to_thirty_thousand_tokens():
+def test_chief_cap_defaults_to_fifteen_thousand_tokens():
     spec = ProjectSpec.from_yaml(SPEC_YAML)
-    assert spec.chief.max_resume_context_tokens == 30_000
+    assert spec.chief.max_resume_context_tokens == 15_000
 
 
 def test_fresh_chief_prompt_carries_the_seed_clipped():

@@ -880,7 +880,8 @@ class Dispatcher:
         still warm, or its transcript is small, and (when max_tokens is set) it has not grown
         past that size. Otherwise None, recorded as an event."""
         usage = await self.store.get_run_usage(run["id"])
-        choice = resume_choice(run, usage, policy, datetime.now(UTC), max_tokens)
+        last_turn = await self.store.get_last_run_turn(run["id"])
+        choice = resume_choice(run, usage, policy, datetime.now(UTC), max_tokens, last_turn)
         if choice.resume:
             return run["session_id"]
         await self.bus.emit(
@@ -888,7 +889,7 @@ class Dispatcher:
             {
                 "session_id": run["session_id"],
                 "reason": choice.reason,
-                "context_tokens": session_context_tokens(usage),
+                "context_tokens": session_context_tokens(usage, last_turn),
                 "after_run": run["id"],
             },
             project_id=run["project_id"],

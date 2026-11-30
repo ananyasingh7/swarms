@@ -441,6 +441,16 @@ class Store:
     async def get_run_usage(self, run_id: str) -> dict | None:
         return _row(await self.pool.fetchrow("SELECT * FROM run_usage WHERE run_id=$1", run_id))
 
+    async def get_last_run_turn(self, run_id: str) -> dict | None:
+        """The run's final model call (highest turn number), or None when no per-turn rows."""
+        return _row(
+            await self.pool.fetchrow(
+                "SELECT input_tokens, cache_read_tokens, cache_write_tokens FROM run_turns "
+                "WHERE run_id=$1 ORDER BY turn DESC LIMIT 1",
+                run_id,
+            )
+        )
+
     async def get_run(self, run_id: str) -> dict | None:
         return _row(await self.pool.fetchrow("SELECT * FROM runs WHERE id=$1", run_id))
 
