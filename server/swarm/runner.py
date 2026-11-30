@@ -8,12 +8,12 @@ import logging
 import os
 import signal
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from swarm.adapters import AgentEvent, HarnessAdapter, RunSpec
-from swarm.adapters.base import STDERR_LIMIT_PATTERN, error_event
+from swarm.adapters.base import STDERR_LIMIT_PATTERN, RunUsage, TurnUsage, error_event
 from swarm.events import EventBus
 from swarm.quota import QuotaMonitor
 from swarm.spec import Target
@@ -259,10 +259,15 @@ class Runner:
             "raw": 0,
             "stderr": 0,
             "usage": None,
+            # One entry per model call, in stream order; a repeated message id merges into it.
+            "turns": {},
             "first_output": False,
         }
 
         async def handle(event: AgentEvent) -> None:
+            if event.kind == "turn" and event.turn is not None:
+                _record_turn(state["turns"], event.turn)
+                return
             if event.kind == "raw":
                 state["raw"] += 1
                 if state["raw"] > _MAX_RAW_EVENTS:
@@ -343,11 +348,18 @@ class Runner:
                 await handle(event)
         except Exception:
             logger.exception("Run %s after_run failed", run["id"])
-        if state["usage"] is not None:
+        turns = list(state["turns"].values())
+        usage = _run_usage_with_turns(state["usage"], turns, adapter.name)
+        if usage is not None:
             try:
-                await self.store.record_run_usage(run["id"], state["usage"])
+                await self.store.record_run_usage(run["id"], usage)
             except Exception:
                 logger.exception("Run %s usage write failed", run["id"])
+        if turns:
+            try:
+                await self.store.record_run_turns(run["id"], turns)
+            except Exception:
+                logger.exception("Run %s turn write failed", run["id"])
 
         kill_reason = live.kill_reason if live else None
         if kill_reason:
@@ -389,6 +401,47 @@ class Runner:
             await self.on_finish(await self.store.get_run(run["id"]), outcome)
         except Exception:
             logger.exception("Run %s completion handler failed", run["id"])
+
+
+def _record_turn(turns: dict[str, TurnUsage], turn: TurnUsage) -> None:
+    """Keeps one turn per model call. Claude streams a call as several lines with one message id,
+    and each line's usage is no larger than the last, so the field-wise max is the final count."""
+    key = turn.message_id or f"#{len(turns)}"  # no id: every line is its own call
+    seen = turns.get(key)
+    if seen is None:
+        turns[key] = turn
+        return
+    turns[key] = TurnUsage(
+        message_id=seen.message_id,
+        input_tokens=max(seen.input_tokens, turn.input_tokens),
+        output_tokens=max(seen.output_tokens, turn.output_tokens),
+        cache_read_tokens=max(seen.cache_read_tokens, turn.cache_read_tokens),
+        cache_write_tokens=max(seen.cache_write_tokens, turn.cache_write_tokens),
+        reasoning_tokens=max(seen.reasoning_tokens, turn.reasoning_tokens),
+    )
+
+
+def _run_usage_with_turns(
+    usage: RunUsage | None, turns: list[TurnUsage], harness: str
+) -> RunUsage | None:
+    """api_calls is the number of model calls the stream showed. The harness's own count is
+    often 1 (Claude's result) or missing, so turns win. A run with turns but no result (killed)
+    is summed from its turns, so its tokens are not lost."""
+    if not turns:
+        return usage
+    if usage is None:
+        total = RunUsage(source=f"{harness}.turns")
+        for turn in turns:
+            total = replace(
+                total,
+                input_tokens=total.input_tokens + turn.input_tokens,
+                output_tokens=total.output_tokens + turn.output_tokens,
+                cache_read_tokens=total.cache_read_tokens + turn.cache_read_tokens,
+                cache_write_tokens=total.cache_write_tokens + turn.cache_write_tokens,
+                reasoning_tokens=total.reasoning_tokens + turn.reasoning_tokens,
+            )
+        usage = total
+    return replace(usage, api_calls=len(turns))
 
 
 def _signal_group(process: asyncio.subprocess.Process, sig: int) -> None:

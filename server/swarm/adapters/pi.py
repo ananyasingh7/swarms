@@ -128,7 +128,10 @@ class PiAdapter(HarnessAdapter):
         usage = message.get("usage")
         if isinstance(usage, dict):
             cost = (usage.get("cost") or {}).get("total")
-            events.append(AgentEvent("usage", {"cost_usd": cost}, usage=message_usage(usage)))
+            per_message = message_usage(usage)
+            events.append(AgentEvent("usage", {"cost_usd": cost}, usage=per_message))
+            if per_message.api_calls:
+                events.append(AgentEvent("turn", turn=per_message.as_turn()))
         if message.get("stopReason") == "error":
             events.append(error_event(str(message.get("errorMessage") or "error"), account))
         return events

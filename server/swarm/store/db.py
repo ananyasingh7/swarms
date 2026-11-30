@@ -11,7 +11,7 @@ from typing import Any
 
 import asyncpg
 
-from swarm.adapters.base import QuotaSample, RunUsage
+from swarm.adapters.base import QuotaSample, RunUsage, TurnUsage
 
 
 def new_id(prefix: str) -> str:
@@ -374,6 +374,28 @@ class Store:
             usage.cost_source,
             usage.source,
         )
+
+    async def record_run_turns(self, run_id: str, turns: list[TurnUsage]) -> None:
+        """One row per model call, numbered from 1 in stream order. A rewrite replaces them."""
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute("DELETE FROM run_turns WHERE run_id=$1", run_id)
+            await conn.executemany(
+                "INSERT INTO run_turns (run_id, turn, input_tokens, output_tokens, "
+                "cache_read_tokens, cache_write_tokens, reasoning_tokens) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                [
+                    (
+                        run_id,
+                        number,
+                        turn.input_tokens,
+                        turn.output_tokens,
+                        turn.cache_read_tokens,
+                        turn.cache_write_tokens,
+                        turn.reasoning_tokens,
+                    )
+                    for number, turn in enumerate(turns, start=1)
+                ],
+            )
 
     async def get_run_usage(self, run_id: str) -> dict | None:
         return _row(await self.pool.fetchrow("SELECT * FROM run_usage WHERE run_id=$1", run_id))

@@ -192,3 +192,35 @@ def test_summed_cost_adds_only_priced_parts():
     total = _usage(cost_usd=0.5, cost_source="reported") + _usage(cost_source="unknown")
     assert total.cost_usd == pytest.approx(0.5)
     assert total.cost_source == "reported"
+
+
+@pytest.mark.postgres
+async def test_each_model_call_is_a_turn_and_api_calls_counts_them(swarm):
+    finished = await _replay_run(swarm, "claude", "claude_tool.jsonl")
+    assert finished["status"] == "succeeded"
+
+    usage = await swarm.store.pool.fetchrow(
+        "SELECT api_calls FROM run_usage WHERE run_id=$1", finished["id"]
+    )
+    assert usage["api_calls"] == 2
+    turns = await swarm.store.pool.fetch(
+        "SELECT turn, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens "
+        "FROM run_turns WHERE run_id=$1 ORDER BY turn",
+        finished["id"],
+    )
+    assert [dict(row) for row in turns] == [
+        {
+            "turn": 1,
+            "input_tokens": 2,
+            "cache_read_tokens": 9444,
+            "cache_write_tokens": 19562,
+            "output_tokens": 16,
+        },
+        {
+            "turn": 2,
+            "input_tokens": 2,
+            "cache_read_tokens": 29006,
+            "cache_write_tokens": 775,
+            "output_tokens": 5,
+        },
+    ]
