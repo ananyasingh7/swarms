@@ -302,7 +302,7 @@ def test_run_usage_sums_and_keeps_unknown_cost_unknown(registry):
 
 
 ISOLATION_FLAGS = {
-    "claude": ["--strict-mcp-config", "--disable-slash-commands"],
+    "claude": ["--strict-mcp-config", "--disable-slash-commands", "--setting-sources"],
     "grok": ["--no-memory", "--disable-web-search"],
     "codex": ["--ignore-user-config"],
     "pi": ["--no-mcp", "--no-extensions", "--no-skills"],
@@ -330,6 +330,41 @@ def test_claude_isolation_blocks_subagents_but_not_oauth(registry, tmp_path):
     assert "--exclude-dynamic-system-prompt-sections" in argv
     assert "--bare" not in argv  # --bare refuses subscription OAuth
     assert argv[2] == "do it"
+
+
+def test_claude_isolation_keeps_only_the_worktrees_own_settings(registry, tmp_path):
+    argv = registry["claude"].build_command(spec(tmp_path))
+    assert argv[argv.index("--setting-sources") + 1] == "project,local"
+    assert argv[argv.index("--settings") + 1].startswith('{"claudeMdExcludes": [')
+    plain = registry["claude"].build_command(spec(tmp_path, isolate=False))
+    assert "--setting-sources" not in plain and "--settings" not in plain
+    assert registry["claude"].env(spec(tmp_path, isolate=False), None) == {}
+
+
+def test_claude_isolation_excludes_home_and_ancestor_claude_md_only(tmp_path, monkeypatch):
+    from swarm.adapters import claude as claude_module
+
+    home = tmp_path / "home"
+    worktree = home / "swarm-data" / "worktrees" / "proj" / "t_1"
+    worktree.mkdir(parents=True)
+    monkeypatch.setattr(claude_module.Path, "home", staticmethod(lambda: home))
+    excluded = claude_module.ancestor_claude_mds(worktree)
+    assert str(home / "CLAUDE.md") in excluded
+    assert str(home / ".claude" / "CLAUDE.md") in excluded
+    assert str(home / "swarm-data" / "CLAUDE.md") in excluded
+    # The repo's own CLAUDE.md/AGENTS.md live inside the worktree and must keep loading.
+    assert not any(path.startswith(str(worktree) + "/") for path in excluded)
+    assert str(worktree / "CLAUDE.md") not in excluded
+
+
+def test_claude_isolation_settings_json_is_passed_as_one_argv_item(registry, tmp_path):
+    argv = registry["claude"].build_command(spec(tmp_path))
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert set(settings) == {"claudeMdExcludes"}
+    assert all(
+        path.endswith("CLAUDE.md") or path.endswith("CLAUDE.local.md")
+        for path in settings["claudeMdExcludes"]
+    )
 
 
 def test_researchers_keep_web_search(registry, tmp_path):
@@ -471,12 +506,15 @@ def test_claude_autocompact_flag_and_off_switch(registry, tmp_path):
     worker = spec(tmp_path, autocompact="auto")
     argv = claude.build_command(worker)
     assert argv[argv.index("--autocompact") + 1] == "auto"
-    assert claude.env(worker, None) == {}
+    assert claude.env(worker, None) == {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
     review = claude.build_command(spec(tmp_path, autocompact="1000000", resume_session="s"))
     assert review[review.index("--autocompact") + 1] == "1000000"
     off = spec(tmp_path, autocompact="off")
     assert "--autocompact" not in claude.build_command(off)
-    assert claude.env(off, None) == {"DISABLE_AUTO_COMPACT": "1"}
+    assert claude.env(off, None) == {
+        "DISABLE_AUTO_COMPACT": "1",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    }
     assert "--autocompact" not in claude.build_command(spec(tmp_path))
 
 
