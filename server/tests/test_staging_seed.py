@@ -1,8 +1,10 @@
 # ABOUTME: Unit tests for the staging seed helper: spec generation, token and wall-time math, and
 # ABOUTME: the per-project report. The helper lives in scripts/, so it is loaded by file path.
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
@@ -199,3 +201,39 @@ def test_fake_spec_passes_the_product_spec_validator():
     spec = ProjectSpec.from_yaml(text)
     assert [role.kind for role in spec.roles] == ["worker", "verifier"]
     assert all(role.harness == "fake" for role in spec.roles)
+
+
+def test_seed_refuses_a_repo_folder_left_by_an_earlier_seed(tmp_path, capsys, monkeypatch):
+    """Re-seeding a staging run reuses its folder; that must fail cleanly, not with a traceback."""
+    (tmp_path / "repos" / PROJECT.name).mkdir(parents=True)
+    dsn = "postgresql://localhost/swarm_staging_reseed"
+    args = ["--url", "http://127.0.0.1:1", "--stage-dir", str(tmp_path), "--dsn", dsn]
+    monkeypatch.setattr(sys, "argv", ["staging_seed.py", *args])
+
+    assert staging.main() == 1
+
+    captured = capsys.readouterr()
+    assert "seed failed: " in captured.err
+    assert "already seeded" in captured.err
+    assert "Traceback" not in captured.err
+    assert not (tmp_path / "repos" / "unit-swap").exists()  # nothing created before the refusal
+
+
+def test_seed_refusal_happens_before_any_project_is_created(tmp_path, monkeypatch):
+    """A half-seeded folder would leave some projects behind, so the check covers every repo."""
+    (tmp_path / "repos" / "unit-swap").mkdir(parents=True)
+    args = SimpleNamespace(
+        url="http://127.0.0.1:1",
+        stage_dir=str(tmp_path),
+        dsn="postgresql://localhost/swarm_staging_reseed",
+        live=False,
+        timeout=1,
+    )
+
+    def no_api(*_args, **_kwargs):
+        raise AssertionError("the API must not be called once a repo already exists")
+
+    monkeypatch.setattr(staging, "api", no_api)
+    with pytest.raises(staging.SeedError, match="already seeded"):
+        asyncio.run(staging.seed(args))
+    assert not (tmp_path / "repos" / "wc-lite").exists()
