@@ -200,10 +200,15 @@ def test_prompts_cover_roles_and_handoff():
 
 
 def test_same_role_agents_share_byte_identical_instructions():
+    # role_instructions takes no per-agent input, so two builders (builder-1, builder-2)
+    # resolve to the same bytes and can share one cached system prefix.
+    import inspect
+
+    assert "agent_id" not in inspect.signature(prompts.role_instructions).parameters
     spec = ProjectSpec.from_yaml(SPEC_YAML)
     for role_name, kind in [("chief", "chief"), ("builder", "worker"), ("verify", "verifier")]:
-        first = prompts.role_instructions(spec, role_name, kind)
-        second = prompts.role_instructions(spec, role_name, kind)
-        assert first.encode() == second.encode()
-        assert "demo.builder-1" not in first and "demo.builder-2" not in first
-        assert spec.goal not in first
+        first_agent = prompts.role_instructions(spec, role_name, kind)
+        second_agent = prompts.role_instructions(spec, role_name, kind)
+        assert first_agent.encode() == second_agent.encode()
+        assert "demo.builder-1" not in first_agent and "demo.builder-2" not in first_agent
+        assert spec.goal not in first_agent
