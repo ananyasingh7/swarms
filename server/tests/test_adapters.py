@@ -640,7 +640,7 @@ def test_token_guard_policy_defaults_and_validation():
     from swarm.spec import Policy
 
     policy = Policy()
-    assert (policy.autocompact, policy.review_autocompact) == ("100000", "1000000")
+    assert (policy.autocompact, policy.review_autocompact) == ("100000", "100000")
     assert policy.max_agent_turns == 60 and policy.allow_subagents is False
     assert Dispatcher.harness_limits(policy, review=False) == {
         "autocompact": "100000",
@@ -649,7 +649,7 @@ def test_token_guard_policy_defaults_and_validation():
         "claude_disallowed": None,
         "bash_output_max_chars": 8000,
     }
-    assert Dispatcher.harness_limits(policy, review=True)["autocompact"] == "1000000"
+    assert Dispatcher.harness_limits(policy, review=True)["autocompact"] == "100000"
     custom = Policy(
         autocompact=250_000, review_autocompact="Default", max_agent_turns=0, allow_subagents=True
     )
@@ -671,7 +671,7 @@ def test_token_guard_policy_defaults_and_validation():
 
 @pytest.mark.parametrize(
     ("kind", "review", "window"),
-    [("worker", False, "100000"), ("verifier", True, "1000000")],
+    [("worker", False, "100000"), ("verifier", True, "100000")],
 )
 def test_claude_argv_per_role(registry, tmp_path, kind, review, window):
     from swarm.dispatcher import Dispatcher
