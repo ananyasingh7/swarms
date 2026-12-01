@@ -130,7 +130,7 @@ def codex_tier(slug: str, newest: tuple[int, ...]) -> str:
     if "astra" in name:
         return "frontier" if version >= newest else "strong"
     if "sol" in name:
-        # The newest Sol is ranked with Opus: the two stand in for each other (see FAILOVER_PAIRS).
+        # The newest Sol is ranked with Opus: same-tier peers (order is in FAILOVER_PAIRS).
         if version >= newest:
             return "frontier"
         return "strong" if _recent(version, newest) else "standard"
@@ -259,10 +259,11 @@ def catalog() -> list[CatalogEntry]:
 
 
 # Who takes over first when an agent of this tier runs out of quota: the first of these on a
-# provider that still has capacity. Opus 5.5 and GPT-6.2-Sol back each other up.
+# provider that still has capacity. A frontier agent steps down to the mid tier first (Sonnet 5.5),
+# so a throttled chief never lands on Opus 5.5 again; GPT-6.2-Sol is the same-tier stand-in next.
 FAILOVER_PAIRS: dict[str, tuple[Target, ...]] = {
     "frontier": (
-        Target(harness="claude", model="claude-opus-5-5"),
+        Target(harness="claude", model="claude-sonnet-5-5"),
         Target(harness="codex", model="gpt-6.2-sol"),
     ),
     "strong": (Target(harness="claude", model="claude-sonnet-5-5"),),
