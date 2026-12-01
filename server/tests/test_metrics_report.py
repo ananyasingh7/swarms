@@ -225,3 +225,42 @@ def test_parse_since_accepts_units_and_rejects_others():
     assert metrics_report.parse_since("90m") == timedelta(minutes=90)
     with pytest.raises(argparse.ArgumentTypeError, match="use a number"):
         metrics_report.parse_since("yesterday")
+
+
+async def test_run_settings_are_stored_and_grouped(store: Store):
+    await _seed(store)
+    pool = store.pool
+    # Settings are written by the runner at create time (migration 006); seed them directly here.
+    await pool.execute("UPDATE runs SET autocompact_window = '100000' WHERE id IN ('r1', 'r2')")
+    await pool.execute("UPDATE runs SET autocompact_window = 'auto' WHERE id = 'r4'")
+    await pool.execute("UPDATE runs SET max_session_turns = 3 WHERE id = 'r3'")
+    row = await pool.fetchrow(
+        "SELECT autocompact_window, max_session_turns FROM runs WHERE id='r1'"
+    )
+    assert dict(row) == {"autocompact_window": "100000", "max_session_turns": None}
+
+    async with store.pool.acquire() as conn:
+        by_window = await metrics_report.collect(
+            conn, metrics_report.Scope("p1", None, 20, "autocompact")
+        )
+        by_turns = await metrics_report.collect(
+            conn, metrics_report.Scope("p1", None, 20, "max_session_turns")
+        )
+        ungrouped = await metrics_report.collect(conn, metrics_report.Scope("p1", None, 20))
+
+    windows = {
+        (r["kind"], r["harness"], r["setting"]): r
+        for r in _section(by_window, "tokens_by_setting")["rows"]
+    }
+    assert windows[("work", "claude", "100000")]["runs"] == 2
+    assert windows[("work", "claude", "100000")]["total_tokens"] == 200
+    assert windows[("work", "codex", "auto")]["runs"] == 1
+    assert windows[("chief", "codex", "NULL")]["runs"] == 1  # no window set
+    turns = _section(by_turns, "tokens_by_setting")["rows"]
+    assert {(r["setting"], r["runs"]) for r in turns if r["kind"] == "chief"} == {("3", 1)}
+
+    # Without --group-by the section is present but empty, and says how to get rows.
+    unset = _section(ungrouped, "tokens_by_setting")
+    assert unset["status"] == "ok"
+    assert unset["rows"] == []
+    assert "--group-by" in unset["reason"]

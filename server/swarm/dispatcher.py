@@ -1039,6 +1039,7 @@ class Dispatcher:
             isolate=spec.policy.isolate_harness,
             effort=self.effort_of(spec, chief, RoleKind.CHIEF),
             keep_memory=True,
+            session_turns=spec.chief.max_session_turns,
             **self.harness_limits(spec.policy, review=False),
         )
 
