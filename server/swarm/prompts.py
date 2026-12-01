@@ -54,7 +54,6 @@ def message_body(message: dict) -> str:
 _CTL = """\
 You coordinate with the swarm control plane ONLY through the `swarmctl` command (already on
 PATH and authenticated for this run). Key commands:
-  swarmctl checkpoint --summary "..."      save progress notes for whoever continues this
   swarmctl msg <agent-id|chief> "..."      message another agent (delivered on its next turn)
   swarmctl human "question"                ask the human (sends an alert); keep working if you can
 """
@@ -63,6 +62,10 @@ PATH and authenticated for this run). Key commands:
 # in their prompt and keep the digest out of their sessions.
 _CHIEF_STATUS = """\
   swarmctl status                          board: agents, harnesses, quota, tasks
+"""
+
+_CHECKPOINT_CTL = """\
+  swarmctl checkpoint --summary "..."      save progress notes for whoever continues this
 """
 
 _WORKER_CTL = """\
@@ -90,6 +93,10 @@ _VERIFIER_CTL = """\
   swarmctl verdict reject --notes "..."    what is wrong and what to fix (be specific)
 """
 
+_CHECKPOINT_RULE = (
+    "- Run `swarmctl checkpoint` after each meaningful step so another agent could take over.\n"
+)
+
 _GUARDRAILS = """\
 Rules:
 - Unattended, full permissions. Work only in your current directory (your git worktree)
@@ -97,8 +104,7 @@ Rules:
 - Never touch {protected}, other repos, or databases this project doesn't create. Never print
   or copy secrets.
 - Commit as you go with Conventional Commit messages. Never push, force, or rewrite history.
-- Run `swarmctl checkpoint` after each meaningful step so another agent could take over.
-"""
+{checkpoint}"""
 
 
 @functools.cache
@@ -129,6 +135,12 @@ def _team_roster(spec: ProjectSpec) -> str:
     lines += [f"  {tier}: {use}" for tier, use in TIER_GUIDE.items()]
     return "\n".join(lines) + "\n"
 
+
+# Briefs carry the research: a task names file:line pointers and constraints so the worker
+# does not re-explore; findings reach dependents through their dependency summaries.
+_CHIEF_BRIEFS = """\
+Briefs: give each task file:line pointers and key constraints. Pass research via --depends.
+"""
 
 _DELEGATION = """\
 How to delegate:
@@ -172,6 +184,7 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
             body += (
                 f"Available roles: {', '.join(r.name + ' (' + r.kind + ')' for r in spec.roles)}\n"
             )
+        body += _CHIEF_BRIEFS
         extra = spec.chief.instructions
         commands = _CHIEF_STATUS + _CTL + _CHIEF_CTL
     else:
@@ -185,7 +198,7 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
                 "fixes are needed, reject with precise notes. End with exactly one "
                 "`swarmctl verdict`.\n"
             )
-            commands = _CTL + _VERIFIER_CTL
+            commands = _CTL + _CHECKPOINT_CTL + _VERIFIER_CTL
         elif kind == RoleKind.RESEARCHER:
             body = (
                 "You research and report. Investigate the question in the task (web, docs, "
@@ -193,25 +206,26 @@ def role_instructions(spec: ProjectSpec, role_name: str, kind: str) -> str:
                 "findings, sources, and a recommendation. Write files only if asked; files you "
                 "commit are reviewed and merged like any other change.\n"
             )
-            commands = _CTL + _WORKER_CTL
+            commands = _CTL + _CHECKPOINT_CTL + _WORKER_CTL
         else:
             body = (
                 "You implement one task at a time in your own git worktree and branch: build, "
                 "test, commit, then run `swarmctl done`.\n"
                 "Habits (token cost):\n"
-                "- `rg -n -m 20` in likely dirs; read each region once, in windows of <=80 lines.\n"
+                "- Batch independent reads in one Bash call; read only files the task names.\n"
                 "- Read the constants a behavior test asserts against before running it.\n"
                 "- Targeted test file first: `pytest -x -q --no-cov <file>`; full suite once at "
                 "the end, tailed (`| tail -15`).\n"
                 "- Chain lint checks with `;` so all failures show at once.\n"
                 "- No venv or pip install unless the task asks.\n"
             )
-            commands = _CTL + _WORKER_CTL
+            commands = _CTL + _CHECKPOINT_CTL + _WORKER_CTL
     parts = [header, body, commands]
     checks = spec.policy.check_commands
     if checks and kind not in (RoleKind.CHIEF, RoleKind.RESEARCHER):
         parts.append("Checks: " + " && ".join(checks) + "\n")
-    parts.append(_GUARDRAILS.format(protected=_protected_paths()))
+    checkpoint = "" if kind == RoleKind.CHIEF else _CHECKPOINT_RULE
+    parts.append(_GUARDRAILS.format(protected=_protected_paths(), checkpoint=checkpoint))
     if extra:
         parts.append(f"Additional instructions for your role:\n{extra}\n")
     return "\n".join(parts)
@@ -408,7 +422,7 @@ def chief_prompt(
             f"No tasks yet. Plan the project: create the first batch of tasks and {who} "
             "(prefer several small parallel tasks with explicit dependencies)."
         )
-    parts.append("## Current board\n" + status_digest)
+    parts.append("## Current board (current; `swarmctl status` only for details)\n" + status_digest)
     if news:
         parts.append("## What happened since your last tick\n" + "\n".join(f"- {n}" for n in news))
     if messages:
