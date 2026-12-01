@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from swarm import gitops, procs, prompts
+from swarm.adapters.claude import ROLE_TOOLS, role_disallowed
 from swarm.alerts import Alerts
 from swarm.board import CLOSED_NOTE_CHARS, digest, target_label
 from swarm.catalog import FAILOVER_PAIRS, TIERS, catalog, default_tier, tier_rank
@@ -403,14 +404,20 @@ class Dispatcher:
         return effort_for(self.tier_of(spec, agent), kind, override)
 
     @staticmethod
-    def harness_limits(policy: Policy, review: bool) -> dict:
+    def harness_limits(
+        policy: Policy, review: bool, role_tools: tuple[str, ...] | None = None
+    ) -> dict:
         """Per-run token guards from policy: Claude auto-compaction (workers compact, reviews
-        effectively never do), Grok's turn cap, no nested subagents, and the Bash output cap."""
+        effectively never do), Grok's turn cap, no nested subagents, and the Bash output cap.
+        `role_tools` narrows Claude's built-ins for a chief or verifier (see ROLE_TOOLS)."""
+        disallowed = policy.claude_disallowed_tools
+        if role_tools is not None:
+            disallowed = role_disallowed(role_tools, disallowed)
         return {
             "autocompact": policy.autocompact_for(review),
             "max_turns": policy.max_agent_turns or None,
             "subagents": policy.allow_subagents,
-            "claude_disallowed": policy.claude_disallowed_tools,
+            "claude_disallowed": disallowed,
             "bash_output_max_chars": policy.bash_output_max_chars or None,
         }
 
@@ -828,7 +835,11 @@ class Dispatcher:
             isolate=policy.isolate_harness,
             web_search=role_kind == RoleKind.RESEARCHER,
             effort=self.effort_of(spec, agent, role_kind),
-            **self.harness_limits(policy, review=bool(original)),
+            **self.harness_limits(
+                policy,
+                review=bool(original),
+                role_tools=ROLE_TOOLS["verify"] if original else None,
+            ),
         )
         return True
 
@@ -1040,7 +1051,7 @@ class Dispatcher:
             effort=self.effort_of(spec, chief, RoleKind.CHIEF),
             keep_memory=True,
             session_turns=spec.chief.max_session_turns,
-            **self.harness_limits(spec.policy, review=False),
+            **self.harness_limits(spec.policy, review=False, role_tools=ROLE_TOOLS["chief"]),
         )
 
     @staticmethod

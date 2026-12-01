@@ -520,9 +520,43 @@ def test_claude_isolated_runs_drop_unused_builtin_tools(registry, tmp_path):
     argv = registry["claude"].build_command(spec(tmp_path))
     denied = denied_claude_tools(argv)
     assert set(ISOLATED_DISALLOWED_TOOLS) <= set(denied)
-    kept = {"Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite"}
+    kept = {"Bash", "Read", "Edit", "Write"}
     assert not kept & set(denied)
     assert len(denied) == len(set(denied))
+
+
+def test_claude_isolated_runs_drop_glob_grep_todo(registry, tmp_path):
+    denied = denied_claude_tools(registry["claude"].build_command(spec(tmp_path)))
+    assert {"Glob", "Grep", "TodoWrite"} <= set(denied)
+
+
+def test_chief_and_verifier_get_narrow_builtin_sets(registry, tmp_path):
+    from swarm.adapters.claude import ROLE_TOOLS, role_disallowed
+    from swarm.dispatcher import Dispatcher
+    from swarm.spec import Policy
+
+    claude = registry["claude"]
+    chief = Dispatcher.harness_limits(Policy(), review=False, role_tools=ROLE_TOOLS["chief"])
+    denied = denied_claude_tools(claude.build_command(spec(tmp_path, **chief)))
+    assert not {"Bash"} & set(denied)
+    assert {"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite"} <= set(denied)
+
+    verify = Dispatcher.harness_limits(Policy(), review=True, role_tools=ROLE_TOOLS["verify"])
+    denied = denied_claude_tools(claude.build_command(spec(tmp_path, **verify)))
+    assert not {"Bash", "Read"} & set(denied)
+    assert {"Edit", "Write", "Glob", "Grep", "TodoWrite"} <= set(denied)
+
+    # A custom Policy list still gets the role's extra cuts layered on top.
+    custom = role_disallowed(("Bash", "Read"), ["Monitor"])
+    assert custom[0] == "Monitor" and {"Edit", "Write"} <= set(custom)
+    assert "Read" not in custom and "Bash" not in custom
+
+
+def test_worker_limits_unchanged_by_role_wiring(registry, tmp_path):
+    from swarm.dispatcher import Dispatcher
+    from swarm.spec import Policy
+
+    assert Dispatcher.harness_limits(Policy(), review=False)["claude_disallowed"] is None
 
 
 def test_claude_researchers_keep_web_tools(registry, tmp_path):
