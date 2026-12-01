@@ -66,7 +66,8 @@ URGENT_KINDS = {
     "task_created",  # only the human's tasks reach the chief as news (see _is_news_for_chief)
 }
 # Agent-to-chief messages are coalesced on the planning floor; only the human's are urgent.
-HUMAN_SENDER = "user"
+# The dashboard posts with no sender (from=None); agents always send their own id.
+HUMAN_SENDERS = (None, "user")
 # Events that never wake the chief, even if they were ever listed in WAKE_KINDS.
 NOISE_KINDS = {"run_started", "quota_paused", "quota_resumed", "quota_probe"}
 _QUICK_FAILURE = timedelta(seconds=45)
@@ -1072,7 +1073,7 @@ class Dispatcher:
         news present, so a ready task left unassigned cannot wake the chief on its own."""
         if any(event["kind"] in URGENT_KINDS for event in news):
             return True
-        if any(e["kind"] == "message" and e["payload"].get("from") == HUMAN_SENDER for e in news):
+        if any(e["kind"] == "message" and e["payload"].get("from") in HUMAN_SENDERS for e in news):
             return True
         if any(e["kind"] == "verdict" and not e["payload"].get("approve") for e in news):
             return True

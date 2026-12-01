@@ -132,3 +132,10 @@ async def test_chief_own_task_creation_is_not_news(swarm, monkeypatch):
         task_id="t1",
     )
     assert await wakes(swarm, monkeypatch) == []
+
+
+async def test_dashboard_message_wakes_the_chief_at_once(swarm, monkeypatch):
+    # The dashboard route calls send_message with no sender (from=None): that is the human.
+    await start_chief_after(swarm, timedelta(seconds=60))
+    await swarm.dispatcher.send_message("demo", "chief", "change course", None)
+    assert len(await wakes(swarm, monkeypatch)) == 1
