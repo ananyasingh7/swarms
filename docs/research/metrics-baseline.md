@@ -242,3 +242,59 @@ Code, read at commit `59aaaa6`:
 
 External: none. Claude result field names are taken from the recorded fixture, not from
 Anthropic's documentation.
+
+## 7. Before/after: merged sinks #1–#3 (t_2f40caa9)
+
+Read-only. Existing `runs` and `run_usage` rows only, via one READ ONLY session. No code or
+spec changed. Claude only; the 14-day window.
+
+Cutoffs are commit times, not service restart times, which the DB does not record:
+
+- Sink #1, chief resume on measured context: `d5ed8cb` 2026-12-01 00:57:41 UTC
+- Sink #2, worker autocompact 100k: `de0670d` 01:01:11 UTC
+- Sink #3, review autocompact 100k: `b18bd49` 01:04:40 UTC
+
+I used the earliest cutoff (00:57:41 UTC) for every group. Only 9 Claude runs started after it, in about
+7 minutes.
+
+| kind / model | side | session | runs | with usage | avg total tokens | avg input side (in + cache r/w) |
+|---|---|---|---|---|---|---|
+| chief / sonnet-5-5 | before | fresh | 16 | 16 | 47,820 | 46,934 |
+| chief / sonnet-5-5 | before | resumed | 19 | 19 | 60,190 | 59,257 |
+| chief / sonnet-5-5 | after | fresh | 3 | 3 | 34,994 | 34,275 |
+| chief / opus-5-5 | before | fresh | 38 | 4 | 154,595 | 152,943 |
+| chief / opus-5-5 | before | resumed | 174 | 15 | 239,661 | 237,676 |
+| chief / opus-5-5 | after | – | 0 | 0 | – | – |
+| verify / haiku-5-5 | before | fresh | 87 | 27 | 136,853 | 133,464 |
+| verify / haiku-5-5 | after | fresh | 3 | 3 | 82,109 | 80,250 |
+| work / haiku-5-5 | before | fresh | 90 | 33 | 789,395 | 773,893 |
+| work / haiku-5-5 | before | resumed | 71 | 6 | 149,390 | 147,192 |
+| work / haiku-5-5 | after | fresh | 3 | 2 | 164,301 | 160,174 |
+
+Findings:
+
+- **Not a result yet.** The after-cutoff sample is 9 runs (3 chief, 3 verify, 3 work). No Opus chief
+  run has happened since, and only 2 work runs have usage. The apparent drops (chief sonnet ~48k → ~35k, verify
+  ~137k → ~82k, work ~789k → ~164k) are too small in n and come from different run mixes. Do not cite them as savings.
+- **Chief per-tick, the largest sink.** The pre-change record shows resumed Opus ticks at ~240k against
+  fresh at ~155k (both averages, and the fresh sample has only 4 usage rows). The sink #1 effect is
+  still unmeasured. Re-run once there are at least 20 post-cutoff chief ticks with usage.
+- **Work skew.** The fresh work average (789k) is dominated by a few very large runs. Use p50 from the
+  report (512k over 7 days) rather than averages for comparison.
+- **Attribution gap.** The DB does not record which autocompact window or `max_session_turns` a run
+  used, so runs can only be split by time. A per-run setting column would make this check exact.
+
+## 8. Non-Claude providers: still unmeasured (blind spot)
+
+Still a blind spot. Over the last 14 days, 353 non-Claude runs were recorded, and **0** have a
+`run_usage` row: agy 152, codex 88, opencode 59, grok 31, pi 18, hermes 5. This matches the
+`token-sinks-rerank.md` blind-spot note.
+
+New detail: `events` rows for these harnesses do contain payloads that match `%usage%` (agy 131,
+codex 167, grok 122, opencode 76, pi 41, hermes 3 runs' events). So the raw data is captured, but
+the usage is never aggregated into `run_usage`. I did not verify that those payloads carry token counts.
+The fix is an adapter-to-`run_usage` write for these harnesses, followed by a fresh run of
+each to confirm the counts appear.
+
+Sources: `scripts/metrics_report.py`, `server/swarm/store/migrations/004_metrics.sql`, `005_turn_usage.sql`,
+`docs/research/token-sinks-rerank.md`, and the read-only DB queries above (scratch scripts in `/tmp`, not committed).
