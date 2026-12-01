@@ -38,8 +38,10 @@ CLAUDE_MD_NAMES = ("CLAUDE.md", "CLAUDE.local.md")
 # `Agent` in 2.1.x; `Task` is its older name, still accepted as an alias.
 NO_SUBAGENT_FLAGS = ["--disallowedTools", "Agent,Task"]
 # Built-in tools no swarm agent uses. Claude re-sends every tool schema on each model call, so
-# each one dropped shrinks the base context of every turn. Kept: Bash, Read, Edit, Write, Glob,
-# Grep, TodoWrite. Isolated runs only; Policy.claude_disallowed_tools overrides this list.
+# each one dropped shrinks the base context of every turn. Kept: Bash, Read, Edit, Write.
+# Glob, Grep and TodoWrite are cut too: workers reach for `rg`/`grep` through Bash, and the
+# task board is already the todo list. Isolated runs only; Policy.claude_disallowed_tools
+# overrides this list.
 ISOLATED_DISALLOWED_TOOLS = [
     "WebSearch",
     "WebFetch",
@@ -61,7 +63,15 @@ ISOLATED_DISALLOWED_TOOLS = [
     "DesignSync",
     "McpTaskCheck",
     "LSP",
+    "Glob",
+    "Grep",
+    "TodoWrite",
 ]
+# The built-ins a role may use on isolated runs; anything else in this set is denied for it.
+CLAUDE_BUILTIN_TOOLS = ("Bash", "Read", "Edit", "Write")
+# Roles narrower than a worker. Chief only coordinates through `swarmctl` (Bash). A verifier
+# reads the diff and runs the checks; it never edits.
+ROLE_TOOLS = {"chief": ("Bash",), "verify": ("Bash", "Read")}
 # Researchers keep web search (RunSpec.web_search), so these come off the isolated list for them.
 WEB_TOOLS = {"WebSearch", "WebFetch"}
 # Claude Code reads this env var to turn auto-compaction off (manual /compact still works).
@@ -79,6 +89,14 @@ def ancestor_claude_mds(cwd: Path) -> list[str]:
     paths = {str(directory / name) for directory in directories for name in CLAUDE_MD_NAMES}
     paths.add(str(Path.home() / ".claude" / "CLAUDE.md"))
     return sorted(paths)
+
+
+def role_disallowed(allowed: tuple[str, ...], base: list[str] | None = None) -> list[str]:
+    """Denied list for a role that may only use `allowed` built-ins. Starts from `base` (None =
+    ISOLATED_DISALLOWED_TOOLS) and adds every other CLAUDE_BUILTIN_TOOLS entry."""
+    denied = list(ISOLATED_DISALLOWED_TOOLS if base is None else base)
+    denied += [t for t in CLAUDE_BUILTIN_TOOLS if t not in allowed and t not in denied]
+    return denied
 
 
 def disallowed_tools(spec: RunSpec) -> list[str]:
