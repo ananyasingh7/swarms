@@ -163,7 +163,8 @@ def test_chief_batches_routine_news_while_work_flows():
     assert act([merged], dry) is False
     assert act([{"kind": "task_done", "payload": {}}], dry) is True
     assert act([{"kind": "task_done", "payload": {}}], flowing) is False
-    assert act([{"kind": "message", "payload": {}}], flowing) is True
+    # Agent messages coalesce on the planning floor, even while work flows.
+    assert act([{"kind": "message", "payload": {"from": "demo.w1"}}], flowing) is True
     assert act([{"kind": "verdict", "payload": {"approve": False}}], flowing) is True
     assert act([{"kind": "verdict", "payload": {"approve": True}}], flowing) is False
 
@@ -172,7 +173,9 @@ def test_urgent_news_and_unassigned_ready_tasks_bypass_the_debounce():
     urgent = Dispatcher._chief_is_urgent
     merged = {"kind": "merged", "payload": {}}
     flowing = [{"status": "running", "assignee": "w1"}]
-    assert urgent([{"kind": "message", "payload": {}}], flowing) is True
+    # The human's message is urgent; an agent's message coalesces on the planning floor.
+    assert urgent([{"kind": "message", "payload": {"from": "user"}}], flowing) is True
+    assert urgent([{"kind": "message", "payload": {"from": "demo.w1"}}], flowing) is False
     assert urgent([{"kind": "task_failed", "payload": {}}], flowing) is True
     assert urgent([merged], flowing) is False
     assert urgent([merged], [{"status": "ready", "assignee": None}]) is True

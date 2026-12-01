@@ -61,11 +61,15 @@ URGENT_KINDS = {
     "task_failed",
     "merge_failed",
     "all_exhausted",
-    "message",
     "needs_approval",
     "goal_changed",
-    "task_created",  # only the human's tasks reach the chief as news
+    "task_created",  # only the human's tasks reach the chief as news (see _is_news_for_chief)
 }
+# Agent-to-chief messages are coalesced on the planning floor; only the human's are urgent.
+# The dashboard posts with no sender (from=None); agents always send their own id.
+HUMAN_SENDERS = (None, "user")
+# Events that never wake the chief, even if they were ever listed in WAKE_KINDS.
+NOISE_KINDS = {"run_started", "quota_paused", "quota_resumed", "quota_probe"}
 _QUICK_FAILURE = timedelta(seconds=45)
 _FAILURE_HOLD = timedelta(minutes=15)
 _CHIEF_RETRY_DELAY = timedelta(seconds=60)
@@ -1069,6 +1073,8 @@ class Dispatcher:
         news present, so a ready task left unassigned cannot wake the chief on its own."""
         if any(event["kind"] in URGENT_KINDS for event in news):
             return True
+        if any(e["kind"] == "message" and e["payload"].get("from") in HUMAN_SENDERS for e in news):
+            return True
         if any(e["kind"] == "verdict" and not e["payload"].get("approve") for e in news):
             return True
         return any(task["status"] == "ready" and not task.get("assignee") for task in tasks)
@@ -1083,8 +1089,10 @@ class Dispatcher:
         if Dispatcher._chief_is_urgent(news, tasks):
             return True
         flowing = any(task["status"] in ("ready", "running", "review", "merging") for task in tasks)
+        # Agent messages coalesce on the planning floor: a burst of them costs one chief turn.
+        messaged = any(event["kind"] == "message" for event in news)
         planning = any(event["kind"] in ("task_done", "task_cancelled") for event in news)
-        return planning and not flowing
+        return messaged or (planning and not flowing)
 
     async def _stand_in_review(self, project_id: str, chief_id: str) -> str | None:
         """When the chief is back on its own model after an automatic swap, summarize what the
@@ -1130,6 +1138,8 @@ class Dispatcher:
     @staticmethod
     def _is_news_for_chief(event: dict, chief_id: str) -> bool:
         """Things the chief did itself are not news to it; messages count only if to it."""
+        if event["kind"] in NOISE_KINDS:
+            return False
         if event["kind"] == "message":
             return event["agent_id"] == chief_id and event["payload"].get("from") != chief_id
         return event["payload"].get("by") != chief_id and event["agent_id"] != chief_id

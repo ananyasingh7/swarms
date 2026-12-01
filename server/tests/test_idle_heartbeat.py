@@ -86,3 +86,56 @@ async def test_planning_news_wakes_after_the_two_minute_floor(swarm, monkeypatch
     await start_chief_after(swarm, timedelta(minutes=3))
     await swarm.bus.emit("task_done", project_id="demo", task_id=None)
     assert len(await wakes(swarm, monkeypatch)) == 1
+
+
+async def test_agent_message_coalesces_over_the_planning_floor(swarm, monkeypatch):
+    await start_chief_after(swarm, timedelta(seconds=60))
+    await swarm.bus.emit(
+        "message", {"from": "demo.w1", "body": "done"}, project_id="demo", agent_id=CHIEF_ID
+    )
+    assert await wakes(swarm, monkeypatch) == []
+
+
+async def test_agent_message_wakes_after_the_planning_floor(swarm, monkeypatch):
+    await start_chief_after(swarm, timedelta(minutes=3))
+    await swarm.bus.emit(
+        "message", {"from": "demo.w1", "body": "done"}, project_id="demo", agent_id=CHIEF_ID
+    )
+    assert len(await wakes(swarm, monkeypatch)) == 1
+
+
+async def test_human_message_wakes_the_chief_at_once(swarm, monkeypatch):
+    await start_chief_after(swarm, timedelta(seconds=60))
+    await swarm.bus.emit(
+        "message", {"from": "user", "body": "change course"}, project_id="demo", agent_id=CHIEF_ID
+    )
+    assert len(await wakes(swarm, monkeypatch)) == 1
+
+
+async def test_run_and_quota_events_never_wake_the_chief(swarm, monkeypatch):
+    await start_chief_after(swarm, timedelta(seconds=60))
+    await swarm.bus.emit("run_started", {}, project_id="demo", agent_id="demo.w1")
+    await swarm.bus.emit("quota_paused", {"providers": ["acct"]}, project_id="demo")
+    await swarm.bus.emit("quota_resumed", {"providers": ["acct"]}, project_id="demo")
+    await swarm.bus.emit(
+        "quota_probe", {"account": "acct", "ok": True, "detail": ""}, project_id="demo"
+    )
+    assert await wakes(swarm, monkeypatch) == []
+
+
+async def test_chief_own_task_creation_is_not_news(swarm, monkeypatch):
+    await start_chief_after(swarm, timedelta(seconds=60))
+    await swarm.bus.emit(
+        "task_created",
+        {"title": "t", "role": None, "agent": None, "tier": None, "why": None, "by": CHIEF_ID},
+        project_id="demo",
+        task_id="t1",
+    )
+    assert await wakes(swarm, monkeypatch) == []
+
+
+async def test_dashboard_message_wakes_the_chief_at_once(swarm, monkeypatch):
+    # The dashboard route calls send_message with no sender (from=None): that is the human.
+    await start_chief_after(swarm, timedelta(seconds=60))
+    await swarm.dispatcher.send_message("demo", "chief", "change course", None)
+    assert len(await wakes(swarm, monkeypatch)) == 1
