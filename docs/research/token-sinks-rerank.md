@@ -25,7 +25,7 @@ Research task t_3ff00acd. Replaces the unreadable summary of t_6456f1dc. No code
 - Reported cost (`runs.cost_usd`): chief opus $12.60 + chief sonnet $2.44 out of $16.07 total. Chief is about 93% of the reported cost, but cost is only recorded for part of the runs, so treat this as indicative.
 - Chief ticks: 406 total, 98 fresh (avg 70.8k tokens per tick), 308 resumed (avg 139.4k, p95 472k). Resumed ticks are 4.74 M of 6.08 M chief tokens (78%).
 - Work per-turn context (90 runs, 844 turns): avg 26.3k per call, p95 52.9k. A run's first turn averages 16.6k and its last turn 27.7k, so context grows about 67% across a run.
-- Verify runs: p50 121k tokens per run, p95 250k. Review autocompact is `1000000` (`spec.py:240`), so reviews effectively never compact.
+- Verify runs: p50 121k tokens per run, p95 250k. Review autocompact was `1000000` (`spec.py:240`), so reviews effectively never compacted. Sink #3 lowers it to `100000`, the worker window.
 
 ## Top 3 remaining sinks (ranked)
 
