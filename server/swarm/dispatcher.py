@@ -129,7 +129,6 @@ class Dispatcher:
         self._wake = asyncio.Event()
         self._quick_failures: dict[str, int] = {}
         self._notices: dict[str, str] = {}  # dedupe repeated waiting/exhausted events
-        self._chief_turns: dict[str, int] = {}  # chief id -> turns in its current session
         # Set by main: pauses all new work while Claude, Codex, and Antigravity are out.
         self.gate = None
         runner.on_finish = self.on_run_finished
@@ -873,6 +872,34 @@ class Dispatcher:
                 return await self._cheap_resume(run, policy or Policy())
         return None
 
+    async def _measured_resume(self, run: dict, max_tokens: int) -> str | None:
+        """run's session, unless the run's measured prompt size (input + cache read + cache
+        write) exceeds max_tokens. Then None, recorded as a resume_skipped event. A cap of 0
+        disables the check."""
+        if not max_tokens:
+            return run["session_id"]
+        usage = await self.store.get_run_usage(run["id"])
+        size = (
+            (usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"])
+            if usage
+            else 0
+        )
+        if size <= max_tokens:
+            return run["session_id"]
+        await self.bus.emit(
+            "resume_skipped",
+            {
+                "session_id": run["session_id"],
+                "reason": "measured-context-cap",
+                "context_tokens": size,
+                "after_run": run["id"],
+            },
+            project_id=run["project_id"],
+            agent_id=run["agent_id"],
+            task_id=run["task_id"],
+        )
+        return None
+
     async def _cheap_resume(
         self, run: dict, policy: Policy, max_tokens: int | None = None
     ) -> str | None:
@@ -973,12 +1000,13 @@ class Dispatcher:
                 resume = await self._cheap_resume(
                     owner, spec.policy, max_tokens=spec.chief.max_resume_context_tokens
                 )
-        # A resumed session re-reads its whole history every tick, so cost grows each turn.
-        # The board digest carries the state, so start fresh every few turns.
-        turns = self._chief_turns.get(chief["id"], 0)
-        if resume and turns >= spec.chief.max_session_turns:
-            resume = None
-        self._chief_turns[chief["id"]] = turns + 1 if resume else 1
+                # A resumed session re-reads its whole history every tick. Reset on the measured
+                # size of the last tick (its input + cache read + cache write), not on tick count.
+                if resume:
+                    resume = await self._measured_resume(
+                        owner, spec.chief.max_resume_context_tokens
+                    )
+        # The board digest and the checkpoint seed carry the state into a fresh session.
         # A fresh session has no history, so it is seeded with the project's latest checkpoint.
         seed = None if resume else await self.store.latest_project_checkpoint(project["id"])
         status_text = await self.status_digest(project["id"])

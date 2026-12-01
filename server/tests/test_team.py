@@ -135,7 +135,9 @@ async def test_delete_project_kills_agent_processes(swarm):
         os.killpg(pid, 0)
 
 
-async def test_chief_starts_a_fresh_session_every_few_turns(swarm):
+async def test_chief_session_is_not_reset_by_tick_count(swarm):
+    # Small fake-agent ticks stay under the measured cap, so the chief keeps resuming even past
+    # max_session_turns: the reset follows measured context size, not how many ticks ran.
     repo = swarm.tmp / "repo"
     chief = "{harness: fake, model: chief-team, provider: chief, heartbeat_minutes: 0.001, max_session_turns: 2}"
     await swarm.dispatcher.create_project(team_yaml(repo, [CHEAP], chief=chief))
@@ -148,7 +150,7 @@ async def test_chief_starts_a_fresh_session_every_few_turns(swarm):
 
     await drive(swarm, chief_runs)
     runs = sorted(await chief_runs(), key=lambda r: r["started_at"])[:4]
-    assert [bool(r["resumed_session"]) for r in runs] == [False, True, False, True]
+    assert [bool(r["resumed_session"]) for r in runs] == [False, True, True, True]
 
 
 def test_chief_batches_routine_news_while_work_flows():
