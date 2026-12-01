@@ -235,8 +235,10 @@ class Policy(BaseModel):
     # Claude Code auto-compact window (`--autocompact`): "auto" (the window Claude tunes per
     # model), a token count >= 100000 (it compacts as the context nears that, or the model's
     # max if smaller), "off", or "default" (leave the CLI and user settings alone). Workers
-    # compact long read/grep/test loops; reviews get a window so high a normal one never does.
-    autocompact: str = "auto"
+    # compact long read/grep/test loops at the explicit floor (100k, the smallest window the
+    # CLI accepts), so a long loop stops re-reading its early turns; reviews get a window so
+    # high a normal one never does.
+    autocompact: str = "100000"
     review_autocompact: str = "1000000"
     # Grok's `--max-turns` per run: a looping agent stops long before run_timeout_minutes and
     # the task is requeued like any ended run. 0 means no cap.
