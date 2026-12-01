@@ -107,6 +107,7 @@ class Runner:
         effort: str | None = None,
         autocompact: str | None = None,
         max_turns: int | None = None,
+        session_turns: int | None = None,
         subagents: bool = False,
         bash_output_max_chars: int | None = None,
         keep_memory: bool = False,
@@ -127,6 +128,8 @@ class Runner:
             instructions=instructions,
             resumed_session=resume_session,
             dispatched_at=datetime.now(UTC),
+            autocompact_window=autocompact,
+            max_session_turns=session_turns,
         )
         artifacts = self.runs_dir / run["id"]
         artifacts.mkdir(parents=True, exist_ok=True)

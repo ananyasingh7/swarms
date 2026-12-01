@@ -44,6 +44,7 @@ WITH per_run AS (
     SELECT r.id, r.kind, r.harness, COALESCE(r.model, '-') AS model, r.task_id, r.status,
            r.started_at, r.ended_at, r.dispatched_at, r.first_output_at,
            r.resumed_session IS NOT NULL AS resumed,
+           r.autocompact_window, r.max_session_turns,
            u.run_id IS NOT NULL AS has_usage,
            COALESCE(u.input_tokens, 0) AS input_tokens,
            COALESCE(u.output_tokens, 0) AS output_tokens,
@@ -79,6 +80,15 @@ class Scope:
     project: str | None
     since: timedelta | None
     limit: int
+    group_by: str | None = None  # a key of SETTING_COLUMNS, or None for no settings section
+
+
+# Run settings recorded by migration 006. Keys are the CLI names; values are the SQL columns, so
+# the column name is never user input.
+SETTING_COLUMNS = {
+    "autocompact": "autocompact_window",
+    "max_session_turns": "max_session_turns",
+}
 
 
 SectionBuilder = Callable[[Any, Scope], Awaitable[dict[str, Any]]]
@@ -109,6 +119,34 @@ def section(section_id: str, title: str, note: str) -> Callable[[SectionBuilder]
         return build
 
     return register
+
+
+@section(
+    "tokens_by_setting",
+    "Tokens by run setting (autocompact window, max_session_turns)",
+    "Needs --group-by. Groups runs by the limit they ran with; NULL = no such limit was set "
+    "or the run predates migration 006. Same total and p50 definitions as tokens_by_kind.",
+)
+async def tokens_by_setting(conn: Any, scope: Scope) -> dict[str, Any]:
+    if scope.group_by is None:
+        return {"rows": [], "reason": "pass --group-by autocompact or max_session_turns"}
+    column = SETTING_COLUMNS[scope.group_by]
+    rows = await conn.fetch(
+        RUN_CTE
+        + f"""
+        SELECT kind, harness, COALESCE(CAST({column} AS TEXT), 'NULL') AS setting,
+               count(*) AS runs,
+               count(*) FILTER (WHERE has_usage) AS runs_with_usage,
+               sum(total_tokens)::bigint AS total_tokens,
+               round(avg(total_tokens) FILTER (WHERE has_usage))::bigint AS avg_tokens_per_run,
+               round(percentile_cont(0.5) WITHIN GROUP (ORDER BY total_tokens)
+                     FILTER (WHERE has_usage))::bigint AS p50_tokens_per_run
+        FROM per_run
+        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+        """,
+        *_args(scope),
+    )
+    return {"rows": _records(rows)}
 
 
 def _args(scope: Scope, limited: bool = False) -> tuple[Any, ...]:
@@ -542,6 +580,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=20, help="rows per ranked table")
     parser.add_argument("--dsn", help="override the server database URL")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
+    parser.add_argument(
+        "--group-by",
+        choices=sorted(SETTING_COLUMNS),
+        help="group tokens by a run setting: autocompact window or max_session_turns",
+    )
     return parser
 
 
@@ -549,7 +592,7 @@ async def main_async(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     conn = await connect(args.dsn or default_dsn())
     try:
-        report = await collect(conn, Scope(args.project, args.since, args.limit))
+        report = await collect(conn, Scope(args.project, args.since, args.limit, args.group_by))
     finally:
         await conn.close()
     if args.json:
