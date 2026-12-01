@@ -14,6 +14,7 @@ from pathlib import Path
 
 from swarm.adapters import AgentEvent, HarnessAdapter, RunSpec
 from swarm.adapters.base import STDERR_LIMIT_PATTERN, RunUsage, TurnUsage, error_event
+from swarm.adapters.claude import resumed_cost
 from swarm.events import EventBus
 from swarm.quota import QuotaMonitor
 from swarm.spec import Target
@@ -271,6 +272,10 @@ class Runner:
             "first_output": False,
         }
 
+        prior_cost: float | None = None
+        if adapter.name == "claude" and spec.resume_session:
+            prior_cost = await self.store.session_cost(spec.resume_session, run["id"])
+
         async def handle(event: AgentEvent) -> None:
             if event.kind == "turn" and event.turn is not None:
                 _record_turn(state["turns"], event.turn)
@@ -282,6 +287,16 @@ class Runner:
             if not state["first_output"] and event.kind != "session":
                 state["first_output"] = True
                 await self.store.update_run(run["id"], first_output_at=datetime.now(UTC))
+            if (
+                event.kind == "result"
+                and prior_cost is not None
+                and event.data.get("cost_usd") is not None
+            ):
+                # Claude reports the resumed session's running total; keep only this run's share.
+                cost = resumed_cost(float(event.data["cost_usd"]), prior_cost)
+                event.data["cost_usd"] = cost
+                if event.usage is not None:
+                    event.usage = replace(event.usage, cost_usd=cost)
             if event.usage is not None:
                 state["usage"] = (
                     event.usage if state["usage"] is None else state["usage"] + event.usage

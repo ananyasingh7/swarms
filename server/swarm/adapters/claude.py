@@ -113,6 +113,12 @@ def disallowed_tools(spec: RunSpec) -> list[str]:
     return denied
 
 
+def resumed_cost(reported_total: float, prior_session_cost: float) -> float:
+    """On a resumed session, `total_cost_usd` is the session's running total, not this run's
+    cost. This run cost the difference from what the session had already cost."""
+    return max(0.0, reported_total - prior_session_cost)
+
+
 def claude_usage(result: dict, source: str) -> RunUsage | None:
     """Usage from a stream-json `result`, which totals the whole run. Anthropic's input_tokens
     already excludes cache reads and writes, so it is uncached as-is."""
