@@ -111,6 +111,44 @@ async def _replay_run(swarm, harness: str, recording: str) -> dict:
             },
         ),
         (
+            "agy",
+            "agy.jsonl",
+            {
+                # Summed from the four finished steps; the result totals are running totals.
+                "input_tokens": 21583,
+                "output_tokens": 170,
+                "cache_read_tokens": 39206,
+                "cache_write_tokens": 0,
+                "api_calls": 4,
+                "usage_source": "agy.turns",
+            },
+        ),
+        (
+            "opencode",
+            "opencode.jsonl",
+            {
+                "input_tokens": 16790,
+                "output_tokens": 3,
+                "cache_read_tokens": 0,
+                "api_calls": 1,
+                "usage_source": "opencode.step",
+            },
+        ),
+        (
+            "pi",
+            "pi_tool.jsonl",
+            {
+                "input_tokens": 7678,
+                "output_tokens": 20,
+                "cache_read_tokens": 7360,
+                "cache_write_tokens": 0,
+                "api_calls": 2,
+                "cost_usd": 0.00130152,
+                "cost_source": "reported",
+                "usage_source": "pi.message",
+            },
+        ),
+        (
             "grok",
             "grok_messages.jsonl",
             {
@@ -126,7 +164,7 @@ async def _replay_run(swarm, harness: str, recording: str) -> dict:
 )
 async def test_recorded_usage_reaches_run_usage(swarm, harness, recording, expected):
     finished = await _replay_run(swarm, harness, recording)
-    assert finished["status"] == "succeeded"
+    assert finished["status"] == "succeeded", finished["exit_reason"]
     assert finished["dispatched_at"] is not None
     assert finished["first_output_at"] is not None
 
