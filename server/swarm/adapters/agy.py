@@ -2,11 +2,15 @@
 # ABOUTME: skipped. Text arrives as per-step deltas, so each step's text is assembled here.
 from __future__ import annotations
 
+from dataclasses import replace
+
 from swarm.adapters.base import (
     AgentEvent,
     HarnessAdapter,
     RunSpec,
+    TurnUsage,
     clip,
+    count,
     error_event,
     try_json,
 )
@@ -18,6 +22,20 @@ OTHER_ACCOUNT = "antigravity-claude-gpt"
 
 def account_for_model(model: str | None) -> str:
     return GEMINI_ACCOUNT if not model or model.startswith("gemini") else OTHER_ACCOUNT
+
+
+def agy_usage(usage: dict | None) -> TurnUsage | None:
+    """One step's usage. total_tokens is input_tokens + output_tokens, so input_tokens is
+    already uncached and cache_read_tokens is counted on its own. A result's usage is the
+    conversation's running total, so only steps are summed (a resumed run would double-count)."""
+    if not isinstance(usage, dict):
+        return None
+    return TurnUsage(
+        input_tokens=count(usage.get("input_tokens")),
+        output_tokens=count(usage.get("output_tokens")),
+        cache_read_tokens=count(usage.get("cache_read_tokens")),
+        reasoning_tokens=count(usage.get("thinking_tokens")),
+    )
 
 
 class AgyAdapter(HarnessAdapter):
@@ -67,7 +85,9 @@ class AgyAdapter(HarnessAdapter):
                 )
             ]
         if kind == "step_update":
-            return self._step(event.get("step_update") or {})
+            step = event.get("step_update") or {}
+            turn = self._turn(step)
+            return ([AgentEvent("turn", turn=turn)] if turn else []) + self._step(step)
         if kind == "result":
             result = event.get("result") or {}
             success = result.get("status") == "SUCCESS"
@@ -89,6 +109,16 @@ class AgyAdapter(HarnessAdapter):
         if kind == "error":
             return [error_event(str(event.get("error") or event.get("message") or event), account)]
         return []
+
+    @staticmethod
+    def _turn(step: dict) -> TurnUsage | None:
+        """One model call per finished step. Kept as turns, not usage, so the run total
+        (the result's usage) is not counted twice."""
+        turn = agy_usage(step.get("usage"))
+        if turn is None or step.get("state") != "DONE":
+            return None
+        key = (step.get("conversation_id") or "", int(step.get("step_index") or 0))
+        return replace(turn, message_id=f"{key[0]}:{key[1]}")
 
     def _step(self, step: dict) -> list[AgentEvent]:
         key = (step.get("conversation_id") or "", int(step.get("step_index") or 0))
