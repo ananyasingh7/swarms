@@ -421,6 +421,16 @@ class Store:
             usage.source,
         )
 
+    async def session_cost(self, session_id: str, exclude_run_id: str) -> float:
+        """What the session has cost so far across its other runs (each stored as its own delta)."""
+        value = await self.pool.fetchval(
+            "SELECT coalesce(sum(u.cost_usd),0) FROM run_usage u JOIN runs r ON r.id=u.run_id "
+            "WHERE r.session_id=$1 AND r.id<>$2",
+            session_id,
+            exclude_run_id,
+        )
+        return float(value)
+
     async def record_run_turns(self, run_id: str, turns: list[TurnUsage]) -> None:
         """One row per model call, numbered from 1 in stream order. A rewrite replaces them."""
         async with self.pool.acquire() as conn, conn.transaction():
