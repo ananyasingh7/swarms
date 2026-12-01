@@ -48,7 +48,7 @@ Research task t_3ff00acd. Replaces the unreadable summary of t_6456f1dc. No code
 **Evidence.** Work haiku is the largest group (25.65 M, 23.9 M of it cache reads). A run makes 9.4 model calls, and each call re-sends the whole context. The last turn is 67% larger than the first. The p95 run is 2.0 M tokens.
 
 **Change.** Two parts, both in the policy path that already feeds the Claude argv:
-- Lower the worker auto-compaction window. `server/swarm/spec.py:239` sets `autocompact: "auto"`. An explicit token window (for example 60000) compacts earlier, so turns 5–9 re-read less. `server/swarm/adapters/claude.py:165-166` already passes it through.
+- Lower the worker auto-compaction window. `server/swarm/spec.py` sets `autocompact: "100000"` (was `"auto"`). The validator floor is 100000, the smallest window the Claude CLI accepts, so 60000 is rejected. An explicit window compacts earlier, so turns 5–9 re-read less. `server/swarm/adapters/claude.py:165-166` already passes it through.
 - Lower the number of turns a task can take. `server/swarm/spec.py:211` (`max_turns_per_task`, default 12) and the turn check at `server/swarm/dispatcher.py:739`. Fewer turns cut the number of re-reads directly, but a task that is cut off early is a rework risk, so do this after the compaction change and measure.
 
 **Expected savings.** Earlier compaction should cut 10–20% of work cache reads. Judgment estimate.
@@ -70,6 +70,10 @@ Research task t_3ff00acd. Replaces the unreadable summary of t_6456f1dc. No code
 ## Not ranked: the blind spot
 
 Codex, opencode, pi, grok, and agy show **zero** `run_usage` rows in the 7-day window (about 350 runs). The adapters parse usage in places (`server/swarm/adapters/codex.py:170` `turn_usage`), but the report shows none for these runs. Possible causes: the runs predate the usage capture commit, or the runner does not persist their usage. Until this is confirmed, the savings for those providers cannot be ranked. This is the first thing to fix, because without it the "all providers" question has no answer. Action: run one fresh codex and one opencode run, then check `run_usage` for them.
+
+## Status
+
+- Sink #2 applied: worker `autocompact` default is now `"100000"` (`server/swarm/spec.py`). Measure task completion and `verdict` rejections before relying on the saving. `max_turns_per_task` and `review_autocompact` are unchanged.
 
 ## Recommendation
 
