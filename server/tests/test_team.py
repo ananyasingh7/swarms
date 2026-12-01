@@ -271,7 +271,7 @@ async def test_agent_roles_follow_the_work_they_do(swarm):
     assert roles["demo.chief-1"]["counts"]["chief"] >= 1
 
 
-async def test_frontier_failover_goes_opus_then_sol_before_weaker_teammates(swarm):
+async def test_frontier_failover_goes_sonnet_then_sol_never_opus_first(swarm):
     from swarm.policy import choose_replacement
     from swarm.quota import AccountHealth
 
@@ -285,7 +285,8 @@ async def test_frontier_failover_goes_opus_then_sol_before_weaker_teammates(swar
     spec = ProjectSpec.from_yaml(text)
     options = swarm.dispatcher._options(spec, chief)
     labels = [o.label() for o in options]
-    assert labels[:2] == ["claude:claude-opus-5-5", "codex:gpt-6.2-sol"]
+    assert labels[:2] == ["claude:claude-sonnet-5-5", "codex:gpt-6.2-sol"]
+    assert labels.index("claude:claude-opus-5-5") > labels.index("codex:gpt-6.2-sol")
     assert labels.index("claude:claude-haiku-5-5") > labels.index("codex:gpt-6.2-sol")
     account = swarm.dispatcher.runner.account_of
     out = {"antigravity-gemini"}
@@ -295,13 +296,13 @@ async def test_frontier_failover_goes_opus_then_sol_before_weaker_teammates(swar
         return AccountHealth(name, status, None, None, "")
 
     neon = Target(harness="agy", model="gemini-4-neon-high")
-    assert choose_replacement(neon, options, account, health).label() == "claude:claude-opus-5-5"
-    out.add("anthropic")  # Opus out: Sol takes over
+    assert choose_replacement(neon, options, account, health).label() == "claude:claude-sonnet-5-5"
+    out.add("anthropic")  # Sonnet and Opus out (same account): Sol takes over
     assert choose_replacement(neon, options, account, health).label() == "codex:gpt-6.2-sol"
     out.discard("anthropic")
     sol = Target(harness="codex", model="gpt-6.2-sol")
-    out.add("openai")  # and the other way round
-    assert choose_replacement(sol, options, account, health).label() == "claude:claude-opus-5-5"
+    out.add("openai")  # and the other way round: Sonnet is still the first Claude stand-in
+    assert choose_replacement(sol, options, account, health).label() == "claude:claude-sonnet-5-5"
 
 
 async def test_returning_chief_reviews_the_stand_ins_decisions(swarm):
@@ -361,4 +362,4 @@ async def test_agent_on_a_weak_stand_in_moves_up_to_its_tier(swarm):
     assert swarm.dispatcher.tier_of(spec, chief) == "frontier"  # not Haiku's tier
     project = await swarm.store.get_project("demo")
     target = await swarm.dispatcher.resolve_target(project, spec, chief, between_tasks=True)
-    assert target.label() == "claude:claude-opus-5-5"
+    assert target.label() == "claude:claude-sonnet-5-5"  # mid tier first, never Opus by default

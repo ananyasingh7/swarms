@@ -49,13 +49,18 @@ async def _wait_until_finished(store, run_id: str, timeout: float = 20.0) -> dic
         await asyncio.sleep(0.05)
 
 
-async def _replay_run(swarm, harness: str, recording: str) -> dict:
+async def _replay_run(
+    swarm, harness: str, recording: str, resume_session: str | None = None
+) -> dict:
     """Runs the recorded stdout through the real Runner and returns the finished run row."""
     from tests.conftest import project_yaml
 
-    await swarm.dispatcher.create_project(
-        project_yaml(swarm.tmp / "repo", "  - {name: b, harness: fake, model: work, provider: a}\n")
-    )
+    if not await swarm.store.get_project("demo"):
+        await swarm.dispatcher.create_project(
+            project_yaml(
+                swarm.tmp / "repo", "  - {name: b, harness: fake, model: work, provider: a}\n"
+            )
+        )
     agent = (await swarm.store.list_agents("demo"))[0]
     swarm.dispatcher.runner.adapters[harness] = Replay(
         swarm.dispatcher.runner.adapters[harness], FIXTURES / recording
@@ -70,7 +75,7 @@ async def _replay_run(swarm, harness: str, recording: str) -> dict:
         prompt="replay",
         instructions="",
         cwd=swarm.tmp,
-        resume_session=None,
+        resume_session=resume_session,
         timeout_minutes=1,
     )
     return await _wait_until_finished(swarm.store, run["id"])
@@ -194,6 +199,25 @@ async def test_failed_usage_write_still_finalizes_run(swarm, monkeypatch):
         )
         == 0
     )
+
+
+@pytest.mark.postgres
+async def test_resumed_claude_run_costs_only_its_own_share(swarm):
+    """claude_resumed.jsonl resumes the session in claude.jsonl. Its result total_cost_usd is
+    the session's running total (0.3106256), so this run cost 0.3106256 - 0.1606256."""
+    first = await _replay_run(swarm, "claude", "claude.jsonl")
+    assert first["status"] == "succeeded", first["exit_reason"]
+    session = first["session_id"]
+    assert session
+
+    resumed = await _replay_run(swarm, "claude", "claude_resumed.jsonl", resume_session=session)
+    assert resumed["status"] == "succeeded", resumed["exit_reason"]
+    assert resumed["cost_usd"] == pytest.approx(0.15, abs=1e-9)
+    usage = await swarm.store.get_run_usage(resumed["id"])
+    assert usage["cost_usd"] == pytest.approx(0.15, abs=1e-9)
+    assert usage["cost_source"] == "reported"
+    # The session's cost so far is its two runs' shares, not the resumed total counted twice.
+    assert await swarm.store.session_cost(session, "none") == pytest.approx(0.3106256, abs=1e-9)
 
 
 def _usage(**fields) -> RunUsage:
